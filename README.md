@@ -67,6 +67,10 @@ For a Windows build, install `requirements-build.txt` and follow [the build guid
 
 Bug reports with printer model, firmware, app version and reproducible steps are welcome. Please redact addresses and personal paths, and share only files you have permission to redistribute. See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
+## Support ResinLink
+
+If ResinLink saves you time, [buy me a coffee](https://buymeacoffee.com/resinlink) to support development, testing and maintenance. Contributions are optional; the app remains free and open source. Contributions do not guarantee features or priority support.
+
 ## License and acknowledgements
 
 ResinLink source is licensed under **AGPL-3.0-only**. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Third-party components retain their own licenses; see [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
