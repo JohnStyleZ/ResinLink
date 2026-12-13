@@ -1,5 +1,5 @@
 PySide6-Essentials==6.12.1
-opencv-python-headless==4.11.0.86
+opencv-python-headless==5.1.0.95
 requests==2.34.2
 websocket-client==1.9.2
 psutil==7.2.2
