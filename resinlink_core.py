@@ -20,7 +20,7 @@ from urllib.parse import quote, unquote, urlsplit
 import requests
 import websocket
 
-VERSION = '0.7.2-beta.1'
+VERSION = '0.7.2-beta.2'
 EXTENSIONS = {'.ctb', '.goo'}
 KNOWN_STORAGE = '/media/mmcblk0p3/'
 KNOWN_USB = '/media/sda1/'
