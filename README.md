@@ -2,6 +2,17 @@
 
 A Windows desktop app for managing SDCP resin printers on your local network.
 
+<p>
+  <a href="https://buymeacoffee.com/resinlink">
+    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee — support ResinLink" height="50">
+  </a>
+</p>
+
+**Support ResinLink ☕**  
+Help fund development, testing, and maintenance. **Donations are optional—ResinLink remains free and open source.** Contributions do not guarantee features or priority support.
+
+---
+
 **Community beta · unofficial project · tested primarily with the ELEGOO Saturn 4 Ultra 16K.** Model and firmware support varies. See [tested behavior](docs/testing.md) before using a feature on another printer.
 
 ![ResinLink desktop preview with demonstration data](docs/images/resinlink.png)
@@ -66,10 +77,6 @@ For a Windows build, install `requirements-build.txt` and follow [the build guid
 ## Contribute
 
 Bug reports with printer model, firmware, app version and reproducible steps are welcome. Please redact addresses and personal paths, and share only files you have permission to redistribute. See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
-
-## Support ResinLink
-
-If ResinLink saves you time, [buy me a coffee](https://buymeacoffee.com/resinlink) to support development, testing and maintenance. Contributions are optional; the app remains free and open source. Contributions do not guarantee features or priority support.
 
 ## License and acknowledgements
 
