@@ -48,6 +48,24 @@ class DesktopTests(unittest.TestCase):
         self.app.processEvents()
         self.temp.cleanup()
 
+    def test_pause_alerts_cover_unselected_printers_without_repeating(self):
+        paused = {'online': True, 'status': {'CurrentStatus': [1],
+                  'PrintInfo': {'Status': 6, 'TaskId': 'job', 'Filename': 'cover.ctb'}}}
+        with patch.object(resinlink.QApplication, 'alert') as alert:
+            self.window.on_monitor('b', paused)
+            self.assertFalse(self.window.attention_banner.isHidden())
+            self.assertIn('B: print paused', self.window.attention_banner.text())
+            self.assertIn('cover.ctb', self.window.attention_banner.text())
+            self.window.on_monitor('b', paused)
+            self.window.on_monitor('b', {'online': False})
+            self.window.on_monitor('b', paused)
+            self.assertEqual(alert.call_count, 1)
+            self.window.on_monitor('b', {'online': True, 'status': {'CurrentStatus': [1],
+                                   'PrintInfo': {'Status': 3, 'TaskId': 'job'}}})
+            self.assertTrue(self.window.attention_banner.isHidden())
+            self.window.on_monitor('b', paused)
+            self.assertEqual(alert.call_count, 2)
+
     def test_busy_state_disables_file_changes(self):
         self.window.local_table.selectRow(0)
         self.window.remote_table.selectRow(0)
