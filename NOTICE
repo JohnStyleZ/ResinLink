@@ -1,0 +1,11 @@
+ResinLink
+Copyright (C) 2026 ResinLink contributors
+SPDX-License-Identifier: AGPL-3.0-only
+
+The original ResinLink application source in this repository is offered under
+the GNU Affero General Public License, version 3 only. The complete license is
+in LICENSE. Third-party notices and license texts remain under their own terms.
+
+The separately downloaded UVtools engine is distributed unmodified under its
+own AGPL-3.0 license. Its original notices and corresponding source accompany
+full-engine release packages. It is not committed as source in this repository.

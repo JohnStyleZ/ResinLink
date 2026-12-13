@@ -1,0 +1,41 @@
+# Local application and printer data
+data/
+Downloads/
+Printer Downloads/
+*.ctb
+*.goo
+*.cbddlp
+*.3mf
+*.stl
+*.resinlink-part*
+*.log
+*.jsonl
+.env
+.env.*
+!.env.example
+settings.json
+
+# Local dependencies, vendor archives and build products
+.venv/
+venv/
+engines/
+vendor-source/
+work/
+dist/
+build/
+*.zip
+*.exe
+*.dll
+*.pyd
+*.spec
+
+# Python and editor state
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

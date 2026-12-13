@@ -1,0 +1,13 @@
+{
+  "version": "7.2.1",
+  "windows_x64": {
+    "url": "https://github.com/sn4k3/UVtools/releases/download/v7.2.1/UVtools_win-x64_v7.2.1.zip",
+    "sha256": "23d5d941822e56be55fcd333ffee098770c920eb81efe1c1d8e3670e01c74923",
+    "size": 137316729
+  },
+  "source": {
+    "url": "https://codeload.github.com/sn4k3/UVtools/zip/refs/tags/v7.2.1",
+    "sha256": "f07a7d44ede88d7e35c8762530c664e78795be31856f29cd534486c3c45033a7",
+    "size": 71061493
+  }
+}

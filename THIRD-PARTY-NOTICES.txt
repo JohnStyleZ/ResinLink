@@ -1,0 +1,36 @@
+ResinLink uses the following third-party components, dynamically bundled:
+
+Python 3.12 - Python Software Foundation License
+https://docs.python.org/3/license.html
+
+Qt 6 / PySide6 / Shiboken6 - LGPLv3 (community distribution)
+https://www.qt.io/licensing/open-source-lgpl-obligations
+https://code.qt.io/cgit/pyside/pyside-setup.git/
+Qt libraries are supplied as separate DLLs in _internal and are not statically
+linked into this application. ResinLink source and build instructions accompany
+this distribution. Qt/PySide license files are included in LICENSES and distribution metadata.
+
+OpenCV 4.11 - Apache License 2.0
+https://github.com/opencv/opencv/blob/4.11.0/LICENSE
+OpenCV's video backend includes FFmpeg and its bundled third-party components;
+their license text is supplied in LICENSES/OpenCV-Third-Party.txt.
+
+NumPy - BSD 3-Clause and bundled third-party notices
+https://numpy.org/doc/stable/license.html
+
+Requests - Apache License 2.0; websocket-client - Apache License 2.0;
+psutil - BSD 3-Clause; urllib3 - MIT; idna - BSD 3-Clause;
+charset-normalizer - MIT; certifi - Mozilla Public License 2.0.
+Pillow - HPND / Pillow license (used to decode existing printer BMP thumbnails).
+Distribution metadata and available license texts are supplied in _internal.
+
+PyInstaller bootloader - GPLv2 with exception permitting distribution of
+applications built with PyInstaller under the application's own license.
+https://pyinstaller.org/en/stable/license.html
+
+No code was copied from Streamy; its public implementation informed the
+comparison of RTSP UDP playback behavior during camera compatibility research.
+The UVtools project was consulted for CTB/GOO binary layout facts. ResinLink's
+bounded thumbnail parser is implemented separately; it does not decrypt layers.
+
+UVtools 7.2.1, Copyright its contributors, AGPL-3.0. Distributed unmodified as a separate command-line process in engines/uvtools with its original LICENSE and dependency notices. Source and release: https://github.com/sn4k3/UVtools/releases/tag/v7.2.1 .

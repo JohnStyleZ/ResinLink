@@ -1,0 +1,34 @@
+name: Bug report
+description: Report a reproducible problem with the app.
+body:
+  - type: markdown
+    attributes:
+      value: Please remove personal paths, device identifiers, credentials and private filenames from logs or screenshots. Do not upload firmware or private slice files.
+  - type: input
+    id: version
+    attributes:
+      label: ResinLink version
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Printer model and firmware
+      description: Include the model and firmware, not its IP or serial number.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or screenshots
+      description: Include only information you can share publicly.

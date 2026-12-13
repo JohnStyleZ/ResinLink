@@ -1,0 +1,12 @@
+ResinLink 0.7.1
+
+Hover over a history row to preview its recorded thumbnail. Previews use the same delay, bounded background loading and memory cache as file previews. Filtering, leaving the row or closing History clears the popup. A missing thumbnail is reported as unavailable; no slice file is downloaded to build a history preview. Old cached records without thumbnail addresses need a history refresh. Thumbnail loading requires a connection to the printer unless the image is already in the app's memory cache.
+
+Choose a printer, then History in the Printer Files header. Search previous jobs by name and view dates, results, layer counts and recorded exposure settings. Each printer has a separate history cache, available offline after a successful refresh.
+
+Find file selects the exact recorded filename in its original Internal or USB folder. Missing, renamed or moved files are reported rather than substituted. Print again asks for review and uses the file currently on that printer. Its settings or contents may differ from the historical job; historical touchscreen changes are not restored. Nested Internal files can be downloaded and prepared through the PC pane.
+
+The PC folder path is one line, shortened in the middle when necessary. Hover to see the full path. The printer summary uses a matching single-line row, keeping both file panes aligned.
+
+History uses the documented read-only SDCP commands 320 and 321:
+https://github.com/cbd-tech/SDCP-Smart-Device-Control-Protocol-V3.0.0
