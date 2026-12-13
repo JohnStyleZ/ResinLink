@@ -17,7 +17,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QPaint
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QMenu,
-    QSizePolicy, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QCheckBox, QDoubleSpinBox, QSpinBox)
+    QSizePolicy, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QCheckBox, QDoubleSpinBox, QSpinBox, QSystemTrayIcon)
 
 import resinlink_core as core
 from resinlink_jobs import TransferQueue
@@ -276,6 +276,7 @@ class MainWindow(QMainWindow):
         self.selected = None
         self.monitors = {}
         self.states = {}
+        self.pause_alerts = {}
         self.files = []
         self.local_files = []
         self.camera_worker = None
@@ -297,6 +298,11 @@ class MainWindow(QMainWindow):
         self.events.preview.connect(self.preview_ready)
         self.setWindowTitle(f'ResinLink — LAN Printer Manager {core.VERSION}')
         self.setWindowIcon(app_icon())
+        self.tray = QSystemTrayIcon(app_icon(), self)
+        self.tray.setToolTip('ResinLink printer alerts')
+        self.tray.messageClicked.connect(self.show_alert_window)
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray.show()
         self.resize(1500, 930)
         self.setMinimumSize(1120, 760)
         self.build()
@@ -363,6 +369,11 @@ class MainWindow(QMainWindow):
         work = QVBoxLayout(workspace)
         work.setContentsMargins(0, 18, 0, 0)
         work.setSpacing(15)
+        self.attention_banner = label('')
+        self.attention_banner.setWordWrap(True)
+        self.attention_banner.setStyleSheet('background:#493b20; color:#ffe1a3; padding:10px; border:1px solid #94743b; border-radius:4px;')
+        self.attention_banner.hide()
+        work.addWidget(self.attention_banner)
         live_row = QHBoxLayout()
         live_row.setSpacing(24)
         camera_box = QVBoxLayout()
@@ -1511,6 +1522,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f'{count} operation(s) queued')
 
     def on_monitor(self, board, values):
+        self.update_pause_alert(board, values)
         self.states[board] = values
         if values.get('attributes') and board in self.printers:
             self.printers[board].attributes = values['attributes']
@@ -1518,6 +1530,36 @@ class MainWindow(QMainWindow):
         if board == self.selected:
             self.render_status()
             self.update_actions()
+
+    def show_alert_window(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def update_pause_alert(self, board, values):
+        # A lost connection is not evidence that the touchscreen prompt cleared.
+        if not values.get('online'):
+            return
+        info = values.get('status', {}).get('PrintInfo', {})
+        if info.get('Status') == 6:
+            key = (info.get('TaskId'), info.get('Filename'))
+            previous = self.pause_alerts.get(board)
+            printer = self.printers.get(board)
+            name = printer.name if printer else board
+            message = f'{name}: print paused — check the printer touchscreen for a resin, film, or other prompt.'
+            if info.get('Filename'):
+                message += '\nFile: ' + str(info['Filename'])
+            self.pause_alerts[board] = (key, message)
+            if previous is None or previous[0] != key:
+                QApplication.alert(self, 0)
+                self.statusBar().showMessage(message)
+                if self.tray.isVisible():
+                    self.tray.showMessage('Printer needs attention', message,
+                                          QSystemTrayIcon.MessageIcon.Warning, 15000)
+        elif info.get('Status') is not None or core.machine_status(values.get('status', {})) == 'Idle':
+            self.pause_alerts.pop(board, None)
+        self.attention_banner.setText('\n\n'.join(item[1] for item in self.pause_alerts.values()))
+        self.attention_banner.setVisible(bool(self.pause_alerts))
 
     def render_status(self):
         state = self.states.get(self.selected, {})
