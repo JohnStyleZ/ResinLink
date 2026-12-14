@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import threading
+import tempfile
 import time
 import uuid
 from collections import OrderedDict
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
     QSizePolicy, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QCheckBox, QDoubleSpinBox, QSpinBox, QSystemTrayIcon)
 
 import resinlink_core as core
+from resinlink_paths import default_data_dir, default_download_dir
 from resinlink_jobs import TransferQueue
 from resinlink_storage import rename_local
 from resinlink_preview import local_preview, printer_preview
@@ -256,7 +258,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.offline = offline
         self.experimental_parameters = experimental_parameters
-        self.data_dir = Path(data_dir or APP_DIR / 'data')
+        self.data_dir = Path(data_dir) if data_dir is not None else default_data_dir()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.settings_path = self.data_dir / 'settings.json'
         try:
@@ -310,7 +312,7 @@ class MainWindow(QMainWindow):
         self.transfers = TransferQueue(self.data_dir, self.events.queue.emit, self.console_credentials.get)
         self.on_queue(self.transfers.snapshot())
         self.refresh_printer_list()
-        default_folder = APP_DIR / 'Downloads'
+        default_folder = default_download_dir(self.data_dir)
         self.local_folder = Path(self.settings.get('local_folder', str(default_folder)))
         self.load_local()
         self.statusBar().showMessage('Ready · LAN connections only')
@@ -1750,14 +1752,26 @@ def main():
     application.setOrganizationName('ResinLink')
     application.setStyle('Fusion')
     application.setStyleSheet(STYLE)
-    data_dir = args.data_dir or APP_DIR / 'data'
-    data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        data_dir = Path(args.data_dir) if args.data_dir is not None else default_data_dir()
+        data_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=data_dir):
+            pass
+    except OSError as error:
+        QMessageBox.critical(None, 'Cannot open application data',
+            'ResinLink could not create or write its application-data folder.\n\n'
+            + str(error) + '\n\nChoose a writable folder with --data-dir.')
+        return 1
     lock = QLockFile(str(data_dir / 'resinlink.lock'))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
         QMessageBox.information(None, 'ResinLink is already running', 'ResinLink is already using this data folder. Open the existing window.')
         return 0
-    window = MainWindow(args.data_dir, args.offline or args.smoke, args.experimental_parameters)
+    try:
+        window = MainWindow(data_dir, args.offline or args.smoke, args.experimental_parameters)
+    except OSError as error:
+        QMessageBox.critical(None, 'Cannot open application data', str(error))
+        return 1
     window.show()
     if args.smoke:
         QTimer.singleShot(1000, window.close)
