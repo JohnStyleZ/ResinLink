@@ -52,7 +52,7 @@ To use the file settings editor, install the pinned, separately licensed UVtools
 
 This explicit setup command downloads the official UVtools v7.2.1 Windows archive and matching source, verifies their pinned SHA-256 hashes, and installs them into ignored folders. The app itself does not download dependencies or upload files to a cloud service.
 
-Application data is stored in `data/` beside the source or executable. Use `--data-dir PATH` for another location, or `--offline` to inspect the interface without starting discovery. Settings, logs, job history and downloaded slices belong outside Git.
+Application data is stored in the current user's application-data folder (`%LOCALAPPDATA%\ResinLink\data` on Windows). The default PC folder is `ResinLink Downloads` inside your user Downloads folder. Installation under Program Files does not require administrator access. Use `--data-dir PATH` for another writable data location, or `--offline` to inspect the interface without starting discovery. Existing portable `data` folders are retained; to reuse one, launch with `--data-dir` pointing to that folder. Settings, logs, job history and downloaded slices belong outside Git.
 
 ## Typical workflow
 
