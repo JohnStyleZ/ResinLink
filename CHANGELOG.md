@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.2-beta.3 — protected installation folders
+
+- Fixed startup Access Denied errors when extracted under Program Files or another protected directory.
+- Store default application data per user and use the user's Downloads location for the default PC pane.
+- Preserve the explicit `--data-dir` option and display a readable startup error if the chosen data folder cannot be written.
+- Validation: 72 offline tests, including simulated protected-install startup and explicit data-folder coverage.
+
 ## 0.7.2-beta.2 — printer pause alerts
 
 - Added a persistent warning for paused jobs on any monitored printer.
