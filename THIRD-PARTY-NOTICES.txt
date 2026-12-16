@@ -39,5 +39,8 @@ Optional ELEGOO cloud control:
 Agora RTM Web SDK (agora-rtm-sdk 2.2.4) - Apache License (per its package.json),
 Agora Lab. https://www.npmjs.com/package/agora-rtm-sdk - fetched by
 tools/setup_agora_rtm.py into engines/agora-rtm/ with its package metadata.
+Agora RTC SDK for Web (agora-rtc-sdk-ng 4.23.0) - MIT License (per its package.json),
+Agora Lab. https://www.npmjs.com/package/agora-rtc-sdk-ng - fetched by
+tools/setup_agora_rtc.py into engines/agora-rtc/ with its package metadata (cloud camera).
 Playwright for Python - Apache License 2.0, https://github.com/microsoft/playwright-python
 cryptography - Apache License 2.0 or BSD 3-Clause, https://github.com/pyca/cryptography

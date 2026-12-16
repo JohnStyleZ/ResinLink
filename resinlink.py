@@ -30,6 +30,8 @@ from resinlink_slice import FIELDS as SLICE_FIELDS, inspect_slice, save_modified
 from resinlink_history import fetch_history, read_cache, locate_history_file, history_preview
 
 CLOUD_PREFIX = 'cloud:'
+# Saturn 4 Ultra 16K RTSP stream is H.264 1280x720 (documented at runtime); frames update this.
+DEFAULT_CAMERA_RATIO = 16 / 9
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 STYLE = '''
 QWidget { background:#171b1e; color:#e7ebed; font-family:"Segoe UI"; font-size:13px; }
@@ -256,6 +258,84 @@ class NumberItem(QTableWidgetItem):
         return self.number < getattr(other, 'number', -1)
 
 
+def scaled_camera_frame(image, label):
+    """Scale a camera frame to the label, keeping its aspect ratio (centred crop-free)."""
+    frame = label.frameWidth() * 2
+    target = label.size()
+    target.setWidth(max(1, target.width() - frame))
+    target.setHeight(max(1, target.height() - frame))
+    return QPixmap.fromImage(image).scaled(target, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+
+
+class CameraPopup(QDialog):
+    """Larger camera viewer in its own resizable window. Shows the frames the main window already
+    receives, so it never opens a second connection to the printer camera."""
+
+    def __init__(self, owner):
+        super().__init__(owner, Qt.WindowType.Window)
+        self.owner = owner
+        self.image = None
+        self.setWindowTitle('Camera · ResinLink')
+        self.resize(960, 600)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        self.view = QLabel('Start the camera to view this printer.')
+        self.view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.view.setStyleSheet('background:#000; color:#73828a;')
+        self.view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.view.setMinimumSize(320, 180)
+        layout.addWidget(self.view, 1)
+        bar = QHBoxLayout()
+        self.status = QLabel('Camera off')
+        self.status.setObjectName('muted')
+        bar.addWidget(self.status, 1)
+        self.fullscreen_button = QPushButton('Full screen (F11)')
+        self.fullscreen_button.clicked.connect(self.toggle_fullscreen)
+        bar.addWidget(self.fullscreen_button)
+        close = QPushButton('Close (Esc)')
+        close.clicked.connect(self.close)
+        bar.addWidget(close)
+        self.bar_widget = QWidget()
+        self.bar_widget.setLayout(bar)
+        layout.addWidget(self.bar_widget)
+
+    def show_frame(self, image, status=''):
+        self.image = image
+        self.status.setText(status or '')
+        if image is not None and not image.isNull():
+            self.view.setPixmap(scaled_camera_frame(image, self.view))
+        else:
+            self.view.setPixmap(QPixmap())
+            self.view.setText('Start the camera to view this printer.')
+
+    def toggle_fullscreen(self):
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
+        self.fullscreen_button.setText('Exit full screen (F11)' if self.isFullScreen() else 'Full screen (F11)')
+        QTimer.singleShot(0, self.repaint_frame)
+
+    def repaint_frame(self):
+        self.show_frame(self.image, self.status.text())
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_F11:
+            self.toggle_fullscreen()
+            return
+        if event.key() == Qt.Key.Key_Escape:
+            if self.isFullScreen():
+                self.toggle_fullscreen()
+            else:
+                self.close()
+            return
+        super().keyPressEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.repaint_frame()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, data_dir=None, offline=False, experimental_parameters=False):
         super().__init__()
@@ -415,11 +495,15 @@ class MainWindow(QMainWindow):
         live_row = QHBoxLayout()
         live_row.setSpacing(24)
         camera_box = QVBoxLayout()
+        self.camera_ratio = DEFAULT_CAMERA_RATIO
+        self.camera_popup = None
         self.camera_view = QLabel('LIVE CAMERA\n\nStart the camera to view this printer.')
         self.camera_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.camera_view.setMinimumSize(370, 190)
+        self.camera_view.setMinimumSize(160, 120)
         self.camera_view.setMaximumHeight(235)
-        self.camera_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.camera_view.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        self.camera_view.setToolTip('Double-click to open the camera in a larger window.')
+        self.camera_view.installEventFilter(self)
         self.camera_view.setStyleSheet('background:#0b1012; color:#73828a; border:1px solid #303a40; border-radius:5px;')
         camera_box.addWidget(self.camera_view)
         camera_controls = QHBoxLayout()
@@ -428,8 +512,11 @@ class MainWindow(QMainWindow):
         camera_controls.addWidget(self.camera_status, 1)
         self.camera_button = button('Start camera', self.toggle_camera)
         camera_controls.addWidget(self.camera_button)
+        self.camera_enlarge_button = button('⤢ Enlarge', self.open_camera_popup)
+        self.camera_enlarge_button.setToolTip('Open the camera in a separate resizable window (or double-click the video). F11: full screen, Esc: close.')
+        camera_controls.addWidget(self.camera_enlarge_button)
         camera_box.addLayout(camera_controls)
-        live_row.addLayout(camera_box, 5)
+        live_row.addLayout(camera_box, 0)
 
         telemetry = QVBoxLayout()
         telemetry.addWidget(label('CURRENT PRINT', 'eyebrow'))
@@ -448,7 +535,6 @@ class MainWindow(QMainWindow):
         telemetry.addWidget(self.temp_label)
         self.memory_label = label('Storage —   ·   Release film —', 'muted')
         telemetry.addWidget(self.memory_label)
-        telemetry.addStretch()
         self.connection_label = label('Waiting for printer status', 'muted')
         self.connection_label.setWordWrap(True)
         telemetry.addWidget(self.connection_label)
@@ -463,11 +549,13 @@ class MainWindow(QMainWindow):
             print_controls.addWidget(b)
         print_controls.addStretch()
         telemetry.addLayout(print_controls)
-        live_row.addLayout(telemetry, 5)
-        work.addLayout(live_row)
+        telemetry.addSpacing(4)
         from resinlink_cloud_ui import CloudSection
         self.cloud_section = CloudSection(self.cloud, self.cloud_serial, self.lan_printing, self.open_cloud)
-        work.addWidget(self.cloud_section)
+        telemetry.addWidget(self.cloud_section)
+        live_row.addLayout(telemetry, 1)
+        live_row.addStretch(0)
+        work.addLayout(live_row)
 
         panes = QSplitter(Qt.Orientation.Horizontal)
         local = QWidget()
@@ -590,6 +678,8 @@ class MainWindow(QMainWindow):
     def save_settings(self):
         self.settings['printers'] = [p.serializable() for p in self.printers.values()]
         self.settings['local_folder'] = str(self.local_folder)
+        if not self.data_dir.is_dir():
+            return  # data folder removed (e.g. a late discovery result after shutdown)
         tmp = self.settings_path.with_suffix('.tmp')
         tmp.write_text(json.dumps(self.settings, indent=2), encoding='utf-8')
         tmp.replace(self.settings_path)
@@ -848,7 +938,7 @@ class MainWindow(QMainWindow):
         printing = self.cloud.printing()
         remote = [f for f in self.selected_data(self.remote_table) if not f.get('is_dir')]
         for b in (self.upload_button, self.upload_print_button, self.download_button, self.relay_button,
-                  self.camera_button, self.camera_settings_button, self.print_settings_button):
+                  self.camera_settings_button, self.print_settings_button):
             b.setEnabled(False)
         self.start_print_button.setEnabled(connected and not printing and len(remote) == 1)
         self.delete_button.setEnabled(connected and not printing and bool(remote))
@@ -1509,6 +1599,12 @@ class MainWindow(QMainWindow):
             table.installEventFilter(self)
 
     def eventFilter(self,watched,event):
+        if watched is getattr(self, 'camera_view', None):
+            if event.type() == QEvent.Type.MouseButtonDblClick:
+                self.open_camera_popup()
+                return True
+            if event.type() == QEvent.Type.Resize:
+                QTimer.singleShot(0, self.fit_camera)
         if hasattr(self,'preview_popup'):
             for table in self.preview_tables:
                 if table in (self.local_table,self.remote_table) and watched is table and event.type()==QEvent.Type.KeyPress and event.key()==Qt.Key.Key_F2:
@@ -1778,6 +1874,9 @@ class MainWindow(QMainWindow):
         other = any(board != self.selected and q.model.casefold() == p.model.casefold() for board, q in self.printers.items()) if p else False
         self.relay_button.setEnabled(bool(online and remote and other and all(f.get('downloadable') for f in remote)))
         self.camera_button.setEnabled(bool(online or self.camera_worker))
+        if self.is_cloud_selected():
+            self.camera_button.setEnabled(bool(self.camera_worker) or self.cloud.signed_in)
+            self.camera_button.setToolTip('View the printer camera over the ELEGOO cloud.')
         self.refresh_button.setEnabled(bool(p and self.file_task_key() not in self.pending))
         if hasattr(self, 'selection_label'):
             self.selection_label.setText(f'{len(local)} PC file(s) selected  ·  {len(remote)} printer file(s) selected' + ('  ·  Upload and delete available when idle' if online and not idle else ''))
@@ -2007,12 +2106,36 @@ class MainWindow(QMainWindow):
         ids = self.selected_job_ids() or [j['id'] for j in self.transfers.snapshot() if j['status'] in {'Queued', 'Running'}]
         self.transfers.cancel_jobs(ids)
 
+    def open_camera_popup(self):
+        if self.camera_popup is None:
+            self.camera_popup = CameraPopup(self)
+        self.camera_popup.show_frame(self.camera_image, self.camera_status.text())
+        self.camera_popup.showNormal()
+        self.camera_popup.raise_()
+        self.camera_popup.activateWindow()
+        return self.camera_popup
+
     def toggle_camera(self):
         if self.camera_worker:
             self.stop_camera()
             return
         p = self.current_printer()
+        if self.is_cloud_selected():
+            import resinlink_rtc
+            problem = resinlink_rtc.runtime_problem()
+            if problem or not self.cloud.signed_in:
+                self.camera_status.setText(problem or 'Sign in to ELEGOO cloud to view the camera.')
+                return
+            serial = self.cloud_serial()
+            matrix = self.cloud.matrix
+            self.set_camera_ratio(DEFAULT_CAMERA_RATIO)
+            self.camera_source = 'cloud'
+            self.camera_worker = resinlink_rtc.CloudCamera(lambda: matrix.rtc_credentials(serial), self.events)
+            self.camera_button.setText('Stop camera')
+            self.camera_status.setText('Connecting to cloud camera…')
+            return
         if p:
+            self.camera_source = 'lan'
             self.camera_worker = Camera(p, self.events)
             self.camera_button.setText('Stop camera')
 
@@ -2022,6 +2145,8 @@ class MainWindow(QMainWindow):
             self.camera_worker = None
         self.camera_image = None
         self.camera_view.clear()
+        if getattr(self, 'camera_popup', None) is not None:
+            self.camera_popup.show_frame(None, 'Camera off')
         self.camera_view.setText('LIVE CAMERA\n\nStart the camera to view this printer.')
         self.camera_button.setText('Start camera')
         self.camera_status.setText('Camera off')
@@ -2033,7 +2158,27 @@ class MainWindow(QMainWindow):
 
     def paint_camera(self):
         if self.camera_image:
-            self.camera_view.setPixmap(QPixmap.fromImage(self.camera_image).scaled(self.camera_view.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            if self.camera_image.height():
+                self.set_camera_ratio(self.camera_image.width() / self.camera_image.height())
+            self.camera_view.setPixmap(scaled_camera_frame(self.camera_image, self.camera_view))
+        if self.camera_popup is not None and self.camera_popup.isVisible():
+            self.camera_popup.show_frame(self.camera_image, self.camera_status.text())
+
+    def set_camera_ratio(self, ratio):
+        if ratio and abs(ratio - self.camera_ratio) > 0.001:
+            self.camera_ratio = ratio
+            self.fit_camera()
+
+    def fit_camera(self):
+        """Give the camera frame the video's aspect ratio at the row height, so no black bars show."""
+        if not hasattr(self, 'camera_enlarge_button'):
+            return
+        view = self.camera_view
+        frame = view.frameWidth() * 2
+        height = max(1, view.height() - frame)
+        width = int(round(height * self.camera_ratio)) + frame
+        controls_width = self.camera_button.sizeHint().width() + self.camera_enlarge_button.sizeHint().width() + 90
+        view.setFixedWidth(max(width, min(controls_width, 420)))
 
     def on_camera_state(self, token, message):
         if self.camera_worker and self.camera_worker.token == token:
@@ -2046,6 +2191,7 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'camera_image'):
+            self.fit_camera()
             self.paint_camera()
 
     def closeEvent(self, event):
@@ -2060,6 +2206,8 @@ class MainWindow(QMainWindow):
         self.transfers.shutdown()
         self.stop_camera()
         self.cloud.shutdown()
+        if self.camera_popup is not None:
+            self.camera_popup.close()
         for monitor in self.monitors.values():
             monitor.stop.set()
         self.save_settings()
@@ -2102,6 +2250,19 @@ def cloud_selftest(out):
             page.add_script_tag(content=sdk)
             result['agora_rtm_global'] = page.evaluate('() => typeof window.AgoraRTM')
             result['ok'] = result['agora_rtm_global'] == 'object'
+            import resinlink_rtc
+            rtc_sdk = resinlink_rtc.find_sdk()
+            result['rtc_sdk'] = str(rtc_sdk) if rtc_sdk else None
+            if rtc_sdk is None:
+                raise RuntimeError('Agora RTC SDK not found')
+            rtc_page = browser.new_page()
+            rtc_page.route(resinlink_rtc.FAKE_ORIGIN + '**', lambda route: route.fulfill(
+                content_type='text/html', body='<!doctype html><html><body></body></html>'))
+            rtc_page.goto(resinlink_rtc.FAKE_ORIGIN, timeout=15000)
+            rtc_page.add_script_tag(content=rtc_sdk.read_text(encoding='utf-8'))
+            result['agora_rtc_global'] = rtc_page.evaluate('() => typeof window.AgoraRTC')
+            result['h264_decode'] = rtc_page.evaluate('() => typeof MediaSource !== "undefined" && MediaSource.isTypeSupported("video/mp4; codecs=avc1.42E01E")')
+            result['ok'] = result['ok'] and result['agora_rtc_global'] == 'object'
             browser.close()
         finally:
             manager.stop()

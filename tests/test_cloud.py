@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+from PySide6.QtCore import Qt
 import os
 import tarfile
 import tempfile
@@ -14,6 +15,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -1045,6 +1047,201 @@ class MainWindowCloudTests(CloudUiBase):
         self.app.processEvents()
         self.assertFalse(window.cloud.started)
         self.assertEqual(self.opened, [])
+
+
+
+class CameraLayoutTests(MainWindowCloudTests):
+    def frame(self, w, h):
+        from PySide6.QtGui import QImage
+        image = QImage(w, h, QImage.Format.Format_RGB888)
+        image.fill(0x335566)
+        return image
+
+    def shown(self):
+        window, rl, ui = self.window()
+        window.resize(1500, 950)
+        window.show()
+        self.wait(lambda: False, 0.3)
+        window.fit_camera()
+        return window, rl
+
+    def test_cloud_controls_live_in_current_print_section(self):
+        window, rl = self.shown()
+        panes = window.findChild(rl.QSplitter)
+        self.assertIs(window.cloud_section.parentWidget(), window.camera_view.parentWidget())
+        self.assertLess(window.cloud_section.mapTo(window, rl.QPoint(0, 0)).y() + window.cloud_section.height(),
+                        panes.mapTo(window, rl.QPoint(0, 0)).y())
+        self.assertGreater(window.cloud_section.mapTo(window, rl.QPoint(0, 0)).x(),
+                           window.camera_view.mapTo(window, rl.QPoint(0, 0)).x() + window.camera_view.width())
+
+    def test_camera_view_matches_video_ratio(self):
+        window, rl = self.shown()
+        view = window.camera_view
+        self.assertAlmostEqual(view.width() / view.height(), 16 / 9, delta=0.03)
+        window.camera_worker = type('W', (), {'token': 't', 'stop': __import__('threading').Event()})()
+        window.on_camera('t', self.frame(1280, 720))
+        self.wait(lambda: False, 0.2)
+        window.fit_camera()
+        self.assertAlmostEqual(view.width() / view.height(), 16 / 9, delta=0.03)
+        window.on_camera('t', self.frame(640, 480))
+        self.wait(lambda: False, 0.2)
+        window.fit_camera()
+        self.assertAlmostEqual(view.width() / view.height(), 4 / 3, delta=0.03)
+        pm = view.pixmap()
+        self.assertAlmostEqual(pm.width() / pm.height(), 4 / 3, delta=0.03)
+        self.assertGreaterEqual(pm.height(), view.height() - 3)
+        window.camera_worker = None
+
+    def test_enlarge_button_and_double_click_share_frames(self):
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtCore import QPointF
+        window, rl = self.shown()
+        window.camera_enlarge_button.click()
+        popup = window.camera_popup
+        self.assertIsNotNone(popup)
+        self.assertTrue(popup.isVisible())
+        self.assertIsNot(popup.window(), None)
+        self.assertTrue(popup.isWindow())
+        window.camera_worker = type('W', (), {'token': 't', 'stop': __import__('threading').Event()})()
+        window.on_camera('t', self.frame(1280, 720))
+        self.assertFalse(popup.view.pixmap().isNull())
+        popup.close()
+        self.assertFalse(popup.isVisible())
+        event = QMouseEvent(rl.QEvent.Type.MouseButtonDblClick, QPointF(5, 5), QPointF(5, 5), Qt.MouseButton.LeftButton,
+                            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        rl.QApplication.sendEvent(window.camera_view, event)
+        self.assertTrue(popup.isVisible())
+        self.assertIs(window.camera_popup, popup)
+        window.camera_worker = None
+
+    def test_popup_fullscreen_and_escape(self):
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtCore import QEvent as E
+        window, rl = self.shown()
+        popup = window.open_camera_popup()
+        def key(k):
+            rl.QApplication.sendEvent(popup, QKeyEvent(E.Type.KeyPress, k, Qt.KeyboardModifier.NoModifier))
+            self.app.processEvents()
+        key(Qt.Key.Key_F11)
+        self.assertTrue(popup.isFullScreen())
+        key(Qt.Key.Key_Escape)
+        self.assertFalse(popup.isFullScreen())
+        self.assertTrue(popup.isVisible())
+        key(Qt.Key.Key_Escape)
+        self.assertFalse(popup.isVisible())
+
+
+
+
+class CloudCameraTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def jpeg(self, w=1280, h=720):
+        from PySide6.QtCore import QBuffer, QByteArray
+        from PySide6.QtGui import QImage
+        image = QImage(w, h, QImage.Format.Format_RGB888)
+        image.fill(0x224466)
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QBuffer.OpenModeFlag.WriteOnly)
+        image.save(buffer, 'JPG')
+        return bytes(data)
+
+    def test_rtc_credentials_use_slicer_identity(self):
+        import resinlink_rtc
+        client = cloud.MatrixClient.__new__(cloud.MatrixClient)
+        client.clock = time.time
+        client._slicer_tokens = lambda: {'agoraToken': {'rtcUserId': 2258, 'rtcToken': 'tok', 'rtcExpiresIn': time.time() + 3600}}
+        creds = client.rtc_credentials('b020a33df5520100')
+        self.assertEqual((creds.channel, creds.uid), ('b020a33df5520100', 2258))
+        self.assertEqual(creds.app_id, cloud.AGORA_APP_ID)
+        self.assertIn(2257, resinlink_rtc.FORBIDDEN_UIDS)
+        self.assertIn("mode: 'live', codec: 'h264', role: 'audience'", resinlink_rtc._BOOT)
+        self.assertIn('startProxyServer(5)', resinlink_rtc._BOOT)
+        self.assertNotIn('162', resinlink_rtc._BOOT)
+
+    def test_cloud_camera_emits_frames_and_renews(self):
+        import resinlink_rtc
+        jpeg = self.jpeg()
+        viewer = mock.Mock()
+        viewer.grab.return_value = jpeg
+        viewer.state.return_value = {'renew': True, 'left': False, 'error': ''}
+        frames, states = [], []
+        events = mock.Mock()
+        events.camera.emit.side_effect = lambda token, image: frames.append(image)
+        events.camera_state.emit.side_effect = lambda token, text: states.append(text)
+        source = mock.Mock(return_value=cloud.RtcCredentials('serial', 2258, 'tok', time.time() + 100))
+        cam = resinlink_rtc.CloudCamera(source, events, viewer_factory=lambda creds: viewer)
+        end = time.time() + 4
+        while not frames and time.time() < end:
+            time.sleep(0.02)
+        time.sleep(2.3)
+        cam.stop.set()
+        cam.thread.join(timeout=3)
+        self.assertTrue(frames)
+        self.assertEqual((frames[0].width(), frames[0].height()), (1280, 720))
+        self.assertTrue(any(s.startswith('Live (cloud) · 1280 × 720') for s in states))
+        viewer.renew.assert_called()
+        viewer.close.assert_called_once()
+        self.assertEqual(states[-1], 'Camera stopped')
+
+    def test_cloud_camera_reports_join_failure(self):
+        import resinlink_rtc
+        states = []
+        events = mock.Mock()
+        events.camera_state.emit.side_effect = lambda token, text: states.append(text)
+        def factory(creds):
+            raise cloud.CloudError('Cloud camera join failed')
+        cam = resinlink_rtc.CloudCamera(lambda: cloud.RtcCredentials('s', 2258, 't', 0), events, viewer_factory=factory)
+        cam.thread.join(timeout=3)
+        self.assertTrue(any(s.startswith('Camera unavailable') for s in states))
+        events.camera.emit.assert_not_called()
+
+    def test_setup_rtc_rejects_bad_archive(self):
+        from tools import setup_agora_rtc
+        with self.assertRaises(ValueError):
+            setup_agora_rtc.verify(b'not the archive')
+
+
+class CloudCameraWindowTests(MainWindowCloudTests):
+    def test_start_camera_for_cloud_printer_and_popup(self):
+        import resinlink_rtc
+        window, rl, ui = self.window({'printer_list_mode': 'cloud'})
+        window.cloud.start()
+        self.assertTrue(self.wait(lambda: window.device_list.count() == 1))
+        window.device_list.setCurrentRow(0)
+        self.assertTrue(window.is_cloud_selected())
+        window.update_actions()
+        self.assertTrue(window.camera_button.isEnabled())
+        created = []
+        class FakeCloudCamera:
+            def __init__(self, source, events):
+                self.token = 'cloudcam'
+                self.stop = __import__('threading').Event()
+                self.source = source
+                created.append(self)
+        with patch.object(resinlink_rtc, 'runtime_problem', return_value=None), \
+             patch.object(resinlink_rtc, 'CloudCamera', FakeCloudCamera):
+            window.toggle_camera()
+        self.assertEqual(len(created), 1)
+        self.assertEqual(window.camera_button.text(), 'Stop camera')
+        self.assertEqual(window.camera_source, 'cloud')
+        self.assertAlmostEqual(window.camera_ratio, 16 / 9, places=3)
+        from PySide6.QtGui import QImage
+        image = QImage(1280, 720, QImage.Format.Format_RGB888)
+        image.fill(0x123456)
+        window.on_camera('cloudcam', image)
+        self.assertIs(window.camera_image, image)
+        popup = window.open_camera_popup()
+        self.assertFalse(popup.view.pixmap().isNull())
+        self.assertEqual(len(created), 1)
+        popup.close()
+        window.toggle_camera()
+        self.assertTrue(created[0].stop.is_set())
+        self.assertIsNone(window.camera_worker)
 
 
 class KickedLinkTests(unittest.TestCase):

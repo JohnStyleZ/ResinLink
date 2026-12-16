@@ -46,7 +46,7 @@ def main():
         for option in ('--copy-metadata', package)]
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--windowed', '--onedir',
         '--name', 'ResinLink', '--icon', str(ico), '--distpath', str(work/'dist'),
-        '--workpath', str(work/'pyinstaller'), '--specpath', str(work), '--paths', str(ROOT),
+        '--workpath', str(work/'pyinstaller'), '--specpath', str(work), '--paths', str(ROOT), '--hidden-import', 'resinlink_rtc',
         *metadata, str(ROOT/'resinlink.py')], check=True, cwd=ROOT)
     output.parent.mkdir(exist_ok=True)
     shutil.copytree(work/'dist/ResinLink', output)
@@ -61,6 +61,11 @@ def main():
     agora = ROOT/'engines/agora-rtm'
     if (agora/'agora-rtm.js').is_file():
         shutil.copytree(agora, output/'engines/agora-rtm')
+    rtc = ROOT/'engines/agora-rtc'
+    if (rtc/'AgoraRTC_N-production.js').is_file():
+        shutil.copytree(rtc, output/'engines/agora-rtc')
+    else:
+        raise RuntimeError('Run tools/setup_agora_rtc.py before building (cloud camera SDK).')
     if (output/'data').exists():
         raise RuntimeError('Unexpected application data in a clean build.')
     print('Clean release:', output)

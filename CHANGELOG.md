@@ -2,6 +2,13 @@
 
 ## Unreleased — ELEGOO cloud control (local test build)
 
+- The separate ELEGOO CLOUD strip between the camera row and the file panes is gone, so the file panes get that height back. Its controls moved into the CURRENT PRINT section as a compact CLOUD group: status dot, Z readout, sign-in link or Reconnect; distance, ▲ Up, ▼ Down, Home Z…, ■ STOP; Light on/off, Exposure…, Rename…. Small buttons like the Pause / Resume / Stop row.
+- Camera panel sized to the video's aspect ratio (16:9 by default for the 1280×720 Saturn 4 Ultra 16K stream, updated from each frame), removing the black bars; the freed width goes to CURRENT PRINT.
+- New pop-out camera viewer: **⤢ Enlarge** or double-click the video opens a resizable window with the same frames (no second camera connection). F11 or **Full screen** toggles full screen; Esc leaves full screen or closes the window.
+- Validation (layout): 144 offline tests on Linux.
+- Cloud camera: **Start camera** works for printers selected in the Cloud list. New `resinlink_rtc.py` joins the printer's Agora RTC channel (serial) as audience with the slicer RTC identity (uid 2258), direct first and Agora cloud proxy (5) as fallback, in a hidden browser page like RTM. Frames are pulled as JPEG about 12 fps into the existing camera view and pop-out. No RTM command and no Cmd 162 are sent; uid 2257 is refused. Tokens are renewed when Agora warns they expire. New `tools/setup_agora_rtc.py` (pinned agora-rtc-sdk-ng 4.23.0, SHA-256 checked); the build bundles `engines/agora-rtc/` and `--cloud-selftest` also loads the RTC SDK. Added to THIRD-PARTY-NOTICES.
+- Fixed a crash-to-dialog case where a late discovery result saved settings after the data folder was removed.
+
 - Cloud control now lives on the original dashboard; the separate cloud page is gone. A **Local | Cloud** switch above the printer list picks LAN printers or the account's printers (remembered; `--cloud` starts in Cloud). A cloud printer drives the same status cards, file list (Cmd 144), Print, Delete, History and Pause/Resume/Stop; a LAN printer that matches an account printer by mainboard ID gets the **ELEGOO CLOUD** strip (indicator, Z up/down, Home, STOP, light, live exposure, rename). Signed out, the strip is disabled with **Sign in to ELEGOO cloud to enable**.
 - Sign-in is a popup (Password / Email code) that closes on success; when signed in, the sidebar button opens an account popup with Sign out.
 - Added **Email code** sign-in next to Password: `POST /api/v1/account-center-server/verify-code/email` `{"email", "useType": 2}`, then `POST .../account-auth/login_with_check/email/code` `{"clientId": "Graft", "email", "code"}` (from the ELEGOO Matrix app). Server messages are shown inline; Send code has a 60 s cooldown.

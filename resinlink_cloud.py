@@ -214,6 +214,16 @@ class RtmCredentials:
         return str(self.user_id)
 
 
+@dataclass
+class RtcCredentials:
+    """Agora RTC viewer credentials for the cloud camera (slicer rtcUserId 2258, never the app's 2257)."""
+    channel: str
+    uid: int
+    token: str
+    expires: float
+    app_id: str = AGORA_APP_ID
+
+
 class MatrixClient:
     """ELEGOO Matrix HTTPS API: login (password or e-mail code), token refresh, devices and RTM tokens.
 
@@ -410,6 +420,13 @@ class MatrixClient:
         return RtmCredentials(uid=str(token['rtmUserId']), token=token['rtmToken'],
                               expires=float(token.get('rtmExpiresIn') or self.clock() + 3600),
                               user_id=int(token['userId']))
+
+    def rtc_credentials(self, serial):
+        token = self._slicer_tokens().get('agoraToken') or {}
+        if not token.get('rtcUserId') or not token.get('rtcToken'):
+            raise CloudError('ELEGOO cloud did not return camera credentials for this account.')
+        return RtcCredentials(channel=str(serial), uid=int(token['rtcUserId']), token=token['rtcToken'],
+                              expires=float(token.get('rtcExpiresIn') or self.clock() + 3600))
 
 
 def check_email(email):
