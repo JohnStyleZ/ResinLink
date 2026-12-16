@@ -2,6 +2,8 @@
 
 ## Unreleased — ELEGOO cloud control (local test build)
 
+- The CLOUD controls moved from the rows under Pause / Resume / Stop / Timelapse into the empty right-hand side of CURRENT PRINT, as a compact vertical block aligned to the top right: CLOUD ● status with Reconnect (or the sign-in link when signed out), Z readout, then distance / ▲ Up, ▼ Down / Home Z…, ■ STOP / Light on, Light off / Exposure… / Rename…. The rows under the print buttons are gone, so the file panes get that height. Behaviour and confirmations are unchanged.
+
 - The separate ELEGOO CLOUD strip between the camera row and the file panes is gone, so the file panes get that height back. Its controls moved into the CURRENT PRINT section as a compact CLOUD group: status dot, Z readout, sign-in link or Reconnect; distance, ▲ Up, ▼ Down, Home Z…, ■ STOP; Light on/off, Exposure…, Rename…. Small buttons like the Pause / Resume / Stop row.
 - Camera panel sized to the video's aspect ratio (16:9 by default for the 1280×720 Saturn 4 Ultra 16K stream, updated from each frame), removing the black bars; the freed width goes to CURRENT PRINT.
 - New pop-out camera viewer: **⤢ Enlarge** or double-click the video opens a resizable window with the same frames (no second camera connection). F11 or **Full screen** toggles full screen; Esc leaves full screen or closes the window.

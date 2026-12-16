@@ -19,7 +19,7 @@ from datetime import datetime
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
     QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
-    QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+    QTabWidget, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import resinlink_cloud as cloud
 import resinlink_rtm as rtm
@@ -669,61 +669,65 @@ class CloudSection(QFrame):
         self.lan_printing = lan_printing
         self.open_account = open_account or (lambda: None)
         self.setObjectName('cloudSection')
-        self.setStyleSheet('QFrame#cloudSection { border:none; border-top:1px solid #303a40; }'
-                           'QFrame#cloudSection QPushButton { padding:3px 8px; }'
+        self.setStyleSheet('QFrame#cloudSection { border:none; border-left:1px solid #303a40; }'
+                           'QFrame#cloudSection QPushButton { padding:3px 6px; }'
                            'QFrame#cloudSection QDoubleSpinBox { padding:2px 4px; }'
                            'QFrame#cloudSection QPushButton#link { background:transparent; border:none; color:#b9e4c7;'
-                           ' text-decoration:underline; padding:2px 4px; }')
+                           ' text-decoration:underline; padding:1px 2px; text-align:left; }')
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 6, 0, 0)
-        layout.setSpacing(4)
+        layout.setContentsMargins(12, 0, 0, 0)
+        layout.setSpacing(3)
+
+        def pair(left, right):
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            row.addWidget(left, 1)
+            row.addWidget(right, 1)
+            return row
+
         top = QHBoxLayout()
         top.setSpacing(6)
         top.addWidget(_label('CLOUD', 'eyebrow'))
         self.indicator = _label('')
-        top.addWidget(self.indicator)
-        self.z_label = _label('Z —', 'metric')
-        top.addSpacing(8)
-        top.addWidget(self.z_label)
-        top.addStretch()
-        self.hint_button = _button('Sign in to ELEGOO cloud to enable', self.open_account)
-        self.hint_button.setObjectName('link')
-        self.hint_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        top.addWidget(self.hint_button)
+        top.addWidget(self.indicator, 1)
         self.reconnect_button = _button('Reconnect', controller.reconnect)
         self.reconnect_button.setToolTip('Drop the cloud connection and connect again.')
         top.addWidget(self.reconnect_button)
         layout.addLayout(top)
-        motion = QHBoxLayout()
-        motion.setSpacing(4)
+        self.hint_button = _button('Sign in to ELEGOO cloud to enable', self.open_account)
+        self.hint_button.setObjectName('link')
+        self.hint_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout.addWidget(self.hint_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.z_label = _label('Z —', 'metric')
+        layout.addWidget(self.z_label)
         self.distance = QDoubleSpinBox()
         self.distance.setRange(0.01, cloud.MAX_MOVE_MM)
         self.distance.setDecimals(2)
         self.distance.setSingleStep(0.1)
         self.distance.setValue(1.0)
         self.distance.setSuffix(' mm')
-        self.distance.setToolTip(f'Up to {cloud.MAX_MOVE_MM:g} mm; moves over {cloud.CONFIRM_MOVE_MM:g} mm ask first.')
-        motion.addWidget(self.distance)
+        self.distance.setToolTip(f'Move distance, up to {cloud.MAX_MOVE_MM:g} mm; moves over {cloud.CONFIRM_MOVE_MM:g} mm ask first.')
         self.up_button = _button('▲ Up', lambda: self.move(True))
         self.down_button = _button('▼ Down', lambda: self.move(False))
+        layout.addLayout(pair(self.distance, self.up_button))
         self.home_button = _button('Home Z…', self.home)
+        layout.addLayout(pair(self.down_button, self.home_button))
         self.stop_motion_button = _button('■ STOP', self.stop_motion, 'danger')
         self.stop_motion_button.setToolTip('Emergency stop for the Z motor.')
-        for b in (self.up_button, self.down_button, self.home_button, self.stop_motion_button):
-            motion.addWidget(b)
-        motion.addStretch()
-        layout.addLayout(motion)
-        extras = QHBoxLayout()
-        extras.setSpacing(4)
         self.light_on_button = _button('Light on', lambda: self.set_light(True))
         self.light_off_button = _button('Light off', lambda: self.set_light(False))
+        layout.addLayout(pair(self.stop_motion_button, self.light_on_button))
         self.exposure_button = _button('Exposure…', self.exposure)
         self.exposure_button.setToolTip('Change exposure of the running print (cloud).')
         self.rename_button = _button('Rename…', self.rename)
-        for b in (self.light_on_button, self.light_off_button, self.exposure_button, self.rename_button):
-            extras.addWidget(b)
-        extras.addStretch()
-        layout.addLayout(extras)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        row.addWidget(self.light_off_button, 1)
+        row.addWidget(self.exposure_button, 1)
+        row.addWidget(self.rename_button, 1)
+        layout.addLayout(row)
+        layout.addStretch()
         self.controls = [self.up_button, self.down_button, self.home_button, self.stop_motion_button,
                          self.light_on_button, self.light_off_button, self.exposure_button, self.rename_button]
         for signal in (controller.state_changed, controller.status_changed, controller.account_changed, controller.printers_changed):

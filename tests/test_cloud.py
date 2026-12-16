@@ -1074,6 +1074,27 @@ class CameraLayoutTests(MainWindowCloudTests):
         self.assertGreater(window.cloud_section.mapTo(window, rl.QPoint(0, 0)).x(),
                            window.camera_view.mapTo(window, rl.QPoint(0, 0)).x() + window.camera_view.width())
 
+    def test_cloud_block_sits_right_of_status_and_above_print_buttons(self):
+        window, rl = self.shown()
+        for size in ((1500, 950), (1280, 800)):
+            window.resize(*size)
+            self.wait(lambda: False, 0.3)
+            section = window.cloud_section
+            origin = section.mapTo(window, rl.QPoint(0, 0))
+            for lab in (window.job_label, window.layer_label, window.time_label, window.temp_label,
+                        window.memory_label, window.connection_label):
+                right = lab.mapTo(window, rl.QPoint(lab.width(), 0)).x()
+                self.assertLessEqual(right, origin.x(), (size, lab.text()))
+            self.assertLessEqual(section.mapTo(window, rl.QPoint(0, section.height())).y(),
+                                 window.pause_button.mapTo(window, rl.QPoint(0, 0)).y() + 2, size)
+            for b in section.controls + [section.distance, section.reconnect_button, section.hint_button]:
+                if b.isHidden():
+                    continue
+                corner = b.mapTo(section, rl.QPoint(b.width(), b.height()))
+                self.assertLessEqual(corner.x(), section.width() + 1, b.text())
+                self.assertLessEqual(corner.y(), section.height() + 1, b.text())
+                self.assertGreater(b.width(), 10, b.text())
+
     def test_camera_view_matches_video_ratio(self):
         window, rl = self.shown()
         view = window.camera_view
