@@ -503,6 +503,7 @@ class MainWindow(QMainWindow):
         self.camera_view.setMaximumHeight(235)
         self.camera_view.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self.camera_view.setToolTip('Double-click to open the camera in a larger window.')
+        camera_box.setAlignment(self.camera_view, Qt.AlignmentFlag.AlignLeft)
         self.camera_view.installEventFilter(self)
         self.camera_view.setStyleSheet('background:#0b1012; color:#73828a; border:1px solid #303a40; border-radius:5px;')
         camera_box.addWidget(self.camera_view)
@@ -2177,8 +2178,7 @@ class MainWindow(QMainWindow):
         frame = view.frameWidth() * 2
         height = max(1, view.height() - frame)
         width = int(round(height * self.camera_ratio)) + frame
-        controls_width = self.camera_button.sizeHint().width() + self.camera_enlarge_button.sizeHint().width() + 90
-        view.setFixedWidth(max(width, min(controls_width, 420)))
+        view.setFixedWidth(width)
 
     def on_camera_state(self, token, message):
         if self.camera_worker and self.camera_worker.token == token:
