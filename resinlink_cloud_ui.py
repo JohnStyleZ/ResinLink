@@ -17,10 +17,10 @@ import os
 import threading
 from datetime import datetime
 
-from PySide6.QtCore import QObject, QRegularExpression, Qt, QTimer, Signal
-from PySide6.QtGui import QRegularExpressionValidator
+from PySide6.QtCore import QObject, QPointF, QRectF, QRegularExpression, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPalette, QPolygonF, QRegularExpressionValidator
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-    QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
+    QStyle, QStyleOptionButton, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
     QTabWidget, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import resinlink_cloud as cloud
@@ -83,6 +83,55 @@ def confirm(parent, title, text):
     answer = QMessageBox.question(parent, title, text, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                   QMessageBox.StandardButton.No)
     return answer == QMessageBox.StandardButton.Yes
+
+
+ARROW_W, ARROW_H, ARROW_GAP, ARROW_SLOT_TEXT = 11.0, 8.0, 6.0, 'Down'
+
+
+class ArrowButton(QPushButton):
+    """Button with a drawn up/down triangle before its text.
+
+    The triangle and the text block are centred together, and the text block is always as wide as
+    "Down", so the triangles of the Up and Down buttons sit on one vertical line with the same size."""
+
+    def __init__(self, text, up, action):
+        super().__init__(text)
+        self.arrow_up = up
+        self.clicked.connect(lambda checked=False: action())
+
+    def content_layout(self):
+        """(triangle left x, text left x, text block width) in button coordinates."""
+        fm = self.fontMetrics()
+        slot = float(fm.horizontalAdvance(ARROW_SLOT_TEXT))
+        total = ARROW_W + ARROW_GAP + slot
+        left = (self.width() - total) / 2
+        return left, left + ARROW_W + ARROW_GAP, slot
+
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text = ''
+        painter = QPainter(self)
+        self.style().drawControl(QStyle.ControlElement.CE_PushButton, option, painter, self)
+        group = QPalette.ColorGroup.Disabled if not self.isEnabled() else QPalette.ColorGroup.Active
+        colour = self.palette().color(group, QPalette.ColorRole.ButtonText)
+        if not self.isEnabled() and self.objectName() != 'danger':
+            colour = QColor('#637077')
+        left, text_left, slot = self.content_layout()
+        mid = self.height() / 2
+        top, bottom = mid - ARROW_H / 2, mid + ARROW_H / 2
+        if self.arrow_up:
+            points = [QPointF(left, bottom), QPointF(left + ARROW_W, bottom), QPointF(left + ARROW_W / 2, top)]
+        else:
+            points = [QPointF(left, top), QPointF(left + ARROW_W, top), QPointF(left + ARROW_W / 2, bottom)]
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(colour)
+        painter.drawPolygon(QPolygonF(points))
+        painter.setPen(colour)
+        painter.drawText(QRectF(text_left, 0, slot + 2, self.height()),
+                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
+        painter.end()
 
 
 class CloudController(QObject):
@@ -893,28 +942,24 @@ class CloudSection(QFrame):
         self.distance.setValue(1.0)
         self.distance.setSuffix(' mm')
         self.distance.setToolTip(f'Move distance, up to {cloud.MAX_MOVE_MM:g} mm; moves over {cloud.CONFIRM_MOVE_MM:g} mm ask first.')
-        self.up_button = _button('▲ Up', lambda: self.move(True))
-        self.down_button = _button('▼ Down', lambda: self.move(False))
+        self.up_button = ArrowButton('Up', True, lambda: self.move(True))
+        self.down_button = ArrowButton('Down', False, lambda: self.move(False))
         layout.addLayout(pair(self.distance, self.up_button))
         self.home_button = _button('Home Z…', self.home)
         layout.addLayout(pair(self.home_button, self.down_button))
         self.stop_motion_button = _button('■ STOP', self.stop_motion, 'danger')
         self.stop_motion_button.setToolTip('Emergency stop for the Z motor.')
-        self.light_on_button = _button('Light on', lambda: self.set_light(True))
-        self.light_off_button = _button('Light off', lambda: self.set_light(False))
-        layout.addLayout(pair(self.stop_motion_button, self.light_on_button))
+        self.light_button = _button('Light: —', self.toggle_light)
+        self.light_button.setToolTip('Printer light. Click to switch it off or on.')
+        self.light_on_button = self.light_button   # kept for older callers
+        layout.addLayout(pair(self.stop_motion_button, self.light_button))
         self.exposure_button = _button('Exposure…', self.exposure)
         self.exposure_button.setToolTip('Change exposure of the running print (cloud).')
         self.rename_button = _button('Rename…', self.rename)
-        row = QHBoxLayout()
-        row.setSpacing(4)
-        row.addWidget(self.light_off_button, 1)
-        row.addWidget(self.exposure_button, 1)
-        row.addWidget(self.rename_button, 1)
-        layout.addLayout(row)
+        layout.addLayout(pair(self.exposure_button, self.rename_button))
         layout.addStretch()
         self.controls = [self.up_button, self.down_button, self.home_button, self.stop_motion_button,
-                         self.light_on_button, self.light_off_button, self.exposure_button, self.rename_button]
+                         self.light_button, self.exposure_button, self.rename_button]
         for signal in (controller.state_changed, controller.status_changed, controller.account_changed, controller.printers_changed):
             signal.connect(lambda *args: self.update_view())
         self.update_view()
@@ -950,6 +995,11 @@ class CloudSection(QFrame):
         for b in (self.up_button, self.down_button, self.home_button):
             b.setEnabled(active and not printing)
         self.exposure_button.setEnabled(active and printing)
+        self.light_state = self.controller.status.get('light_on') if active else None
+        if self.light_state is not None:
+            self.light_state = bool(self.light_state)
+        self.light_button.setEnabled(active and self.light_state is not None)
+        self.light_button.setText('Light: —' if self.light_state is None else ('Light: On' if self.light_state else 'Light: Off'))
         self.stop_motion_button.setEnabled(signed and self.controller.link is not None and state != 'unmatched')
         z = self.controller.status.get('z') if active else None
         self.z_label.setText(f'Z {z:.2f} mm' if isinstance(z, (int, float)) else 'Z —')
@@ -990,6 +1040,15 @@ class CloudSection(QFrame):
 
     def set_light(self, on):
         self.controller.request('light', cloud.light(on, self._model()))
+
+    def toggle_light(self):
+        """One light button: send the opposite of the light state last reported by the printer."""
+        if not self.active():
+            return
+        state = self.controller.status.get('light_on')
+        if state is None:
+            return
+        self.set_light(not bool(state))
 
     def exposure(self):
         ExposureDialog(self.controller, self).exec()

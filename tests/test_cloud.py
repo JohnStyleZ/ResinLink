@@ -1293,5 +1293,67 @@ class KickedLinkTests(unittest.TestCase):
         self.assertEqual(len(transports), 2)
 
 
+class CloudControlsV7Tests(CloudUiBase):
+    section = CloudSectionTests.section
+    def test_up_and_down_triangles_share_one_column(self):
+        c, ui, section = self.section()
+        section.resize(260, 240)
+        section.show()
+        self.app.processEvents()
+        up, down = section.up_button, section.down_button
+        self.assertIsInstance(up, ui.ArrowButton)
+        self.assertTrue(up.arrow_up)
+        self.assertFalse(down.arrow_up)
+        self.assertEqual((up.text(), down.text()), ('Up', 'Down'))
+        self.assertEqual(up.width(), down.width())
+        self.assertEqual(up.font(), down.font())
+        up_left = up.mapTo(section, up.rect().topLeft()).x() + up.content_layout()[0]
+        down_left = down.mapTo(section, down.rect().topLeft()).x() + down.content_layout()[0]
+        self.assertAlmostEqual(up_left, down_left, places=3)
+        self.assertEqual(up.content_layout()[1], down.content_layout()[1] + up.mapTo(section, up.rect().topLeft()).x()
+                         - down.mapTo(section, down.rect().topLeft()).x())
+        self.assertFalse(hasattr(section, 'light_off_button'))
+        section.close()
+
+    def lights(self):
+        return [m for m in self.links[-1].sent if m['Cmd'] == cloud.LIGHT]
+
+    def test_light_toggle_shows_state_and_sends_opposite(self):
+        c, ui, section = self.section()
+        c.start()
+        self.connected(c)
+        section.update_view()
+        self.assertEqual(section.light_button.text(), 'Light: On')
+        self.assertTrue(section.light_button.isEnabled())
+        section.toggle_light()
+        self.assertTrue(self.wait(lambda: len(self.lights()) == 1))
+        self.assertEqual(self.lights()[0]['Data'], {'ControlState': 0})
+        c.status['light_on'] = False
+        section.update_view()
+        self.assertEqual(section.light_button.text(), 'Light: Off')
+        section.toggle_light()
+        self.assertTrue(self.wait(lambda: len(self.lights()) == 2))
+        self.assertEqual(self.lights()[1]['Data'], {'ControlState': 1})
+
+    def test_light_toggle_disabled_when_unknown_or_disconnected(self):
+        c, ui, section = self.section()
+        section.update_view()
+        self.assertFalse(section.light_button.isEnabled())
+        self.assertEqual(section.light_button.text(), 'Light: —')
+        c.start()
+        self.connected(c)
+        c.status['light_on'] = None
+        section.update_view()
+        self.assertFalse(section.light_button.isEnabled())
+        section.toggle_light()
+        self.assertEqual(self.lights(), [])
+        c.status['light_on'] = True
+        section.update_view()
+        self.assertTrue(section.light_button.isEnabled())
+        c.close_link()
+        section.update_view()
+        self.assertFalse(section.light_button.isEnabled())
+
+
 if __name__ == '__main__':
     unittest.main()
