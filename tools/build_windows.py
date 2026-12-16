@@ -58,6 +58,9 @@ def main():
     if args.with_uvtools:
         shutil.copytree(ROOT/'engines/uvtools', output/'engines/uvtools')
         shutil.copy2(source, output/'engines'/source.name)
+    agora = ROOT/'engines/agora-rtm'
+    if (agora/'agora-rtm.js').is_file():
+        shutil.copytree(agora, output/'engines/agora-rtm')
     if (output/'data').exists():
         raise RuntimeError('Unexpected application data in a clean build.')
     print('Clean release:', output)

@@ -14,6 +14,12 @@ Printer Downloads/
 .env.*
 !.env.example
 settings.json
+# ELEGOO cloud tokens belong in app-data only; never commit them
+cloud-session.json
+*.session.json
+.session.json
+rtm_messages_*.json
+node_modules/
 
 # Local dependencies, vendor archives and build products
 .venv/

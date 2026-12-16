@@ -1,6 +1,6 @@
 # ResinLink
 
-A Windows desktop app for managing SDCP resin printers on your local network.
+A Windows desktop app for managing SDCP resin printers on your local network, with optional ELEGOO cloud control for stock-firmware printers.
 
 <p>
   <a href="https://buymeacoffee.com/resinlink">
@@ -27,10 +27,61 @@ Help fund development, testing, and maintenance. **Donations are optional—Resi
 - Hover over PC and printer files to preview their thumbnails.
 - Edit CTB v5 exposure, bottom/transition layer counts and rest times in a **new file copy**.
 - Queue reviewed print jobs and use pause, resume, stop and timelapse controls.
+- **ELEGOO cloud control (new, local beta):** sign in with your ELEGOO account to see live Z position, light and print status, move/home/stop the Z axis, switch the light, browse and delete printer files, start/pause/resume/stop prints, read history, rename the printer and adjust the running print's exposure.
 
 Some storage operations require an authenticated printer console. USB writes and nested-folder renames are not claimed as hardware-verified. History reprints use the current stored file, which can differ from the historical job.
 
-Live exposure adjustment is **not working on tested firmware**. Its research controls are hidden by default. The supported alternative is editing a slice copy before starting a new job.
+Live exposure adjustment over the LAN is **not working on tested firmware**. Its research controls are hidden by default. The supported alternative is editing a slice copy before starting a new job. Cloud control offers the firmware's own live-parameter command (Cmd 135); its effect is not yet hardware-verified.
+
+## Cloud control (stock firmware)
+
+Stock ELEGOO firmware (tested: Saturn 4 Ultra 16K, V1.5.9) accepts Z motion, light, print and file commands **only through ELEGOO's cloud**, the route the ELEGOO app uses. There is no LAN path for them, so:
+
+- both the printer and this PC need internet access;
+- the printer must be bound to the ELEGOO account you sign in with (set up once in the ELEGOO app);
+- commands travel ELEGOO's Matrix API and Agora real-time messaging, so they take about a second and depend on those services.
+
+Open **Cloud control (ELEGOO)…** in the sidebar, or run `resinlink.py --cloud`. Your password is encrypted and sent only to ELEGOO and is never saved. Session tokens go to `cloud-session.json` in your app-data folder (`%LOCALAPPDATA%\ResinLink\data`), never into the repository; **Sign out** deletes them. `ELEGOO_EMAIL` and `ELEGOO_PASSWORD` environment variables prefill the sign-in dialog.
+
+Safety rules built in: Z moves are limited to 200 mm, moves over 10 mm and homing ask for confirmation, motion is blocked while a print is active, **STOP MOTION** is always available, deleting files and stopping or starting a print ask first, and exposure changes (0.001-99.999 s, sent as milliseconds) show warnings before sending. A state-changing command is sent at most once and never retried automatically. Commands the ELEGOO app has but this firmware lacks (fans, camera, timelapse toggle, heater, auto-feed) are not offered. See the [user guide](docs/user-guide.md#elegoo-cloud-control-stock-firmware).
+
+Agora ships no Windows RTM SDK for Python, so ResinLink runs Agora's official RTM **web** SDK in a hidden Microsoft Edge page through Playwright for Python. **Node.js is not needed**, and Edge is already part of Windows. The SDK is downloaded once, checksum-verified, into the ignored `engines/agora-rtm/` folder.
+
+## WINDOWS_SETUP
+
+Exact steps on Windows 10/11 x64 in PowerShell (cloud control included):
+
+```powershell
+# 1. Python 3.12 x64 (skip if "py -3.12 --version" already works)
+winget install -e --id Python.Python.3.12
+
+# 2. In the extracted ResinLink folder
+cd "$env:USERPROFILE\Downloads\ResinLink-cloud"
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 3. Agora RTM web SDK (pinned + SHA-256 checked; prints "already installed" if the zip included it)
+.\.venv\Scripts\python.exe tools/setup_agora_rtm.py
+
+# 4. Only if Microsoft Edge is missing or blocked by policy:
+#    .\.venv\Scripts\python.exe -m playwright install chromium
+#    $env:RESINLINK_BROWSER = "chromium"
+
+# 5. Offline tests, then start the app with the cloud window open
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe resinlink.py --cloud
+```
+
+Optional read-only check from the command line (sends only status/file/history queries, never motion):
+
+```powershell
+$env:ELEGOO_EMAIL = "you@example.com"
+$env:ELEGOO_PASSWORD = Read-Host "ELEGOO password"
+.\.venv\Scripts\python.exe tools/cloud_smoke.py --files
+Remove-Item Env:ELEGOO_PASSWORD
+```
+
+If Windows Firewall or a proxy blocks the hidden browser, allow outbound HTTPS (TCP 443) to `matrix.elegoo.com` and Agora (for example `*.agora.io`, `*.edge.agora.io`, `*.sd-rtn.com`); ResinLink uses Agora's cloud proxy over port 443.
 
 ## Run from source
 
@@ -50,7 +101,7 @@ To use the file settings editor, install the pinned, separately licensed UVtools
 .\.venv\Scripts\python.exe tools/setup_uvtools.py
 ```
 
-This explicit setup command downloads the official UVtools v7.2.1 Windows archive and matching source, verifies their pinned SHA-256 hashes, and installs them into ignored folders. The app itself does not download dependencies or upload files to a cloud service.
+This explicit setup command downloads the official UVtools v7.2.1 Windows archive and matching source, verifies their pinned SHA-256 hashes, and installs them into ignored folders. The app itself does not download dependencies. LAN features never contact a cloud service; only the optional cloud control window talks to ELEGOO and Agora, and only after you sign in.
 
 Application data is stored in the current user's application-data folder (`%LOCALAPPDATA%\ResinLink\data` on Windows). The default PC folder is `ResinLink Downloads` inside your user Downloads folder. Installation under Program Files does not require administrator access. Use `--data-dir PATH` for another writable data location, or `--offline` to inspect the interface without starting discovery. Existing portable `data` folders are retained; to reuse one, launch with `--data-dir` pointing to that folder. Settings, logs, job history and downloaded slices belong outside Git.
 

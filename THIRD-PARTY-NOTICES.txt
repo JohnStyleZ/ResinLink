@@ -34,3 +34,10 @@ The UVtools project was consulted for CTB/GOO binary layout facts. ResinLink's
 bounded thumbnail parser is implemented separately; it does not decrypt layers.
 
 UVtools 7.2.1, Copyright its contributors, AGPL-3.0. Distributed unmodified as a separate command-line process in engines/uvtools with its original LICENSE and dependency notices. Source and release: https://github.com/sn4k3/UVtools/releases/tag/v7.2.1 .
+
+Optional ELEGOO cloud control:
+Agora RTM Web SDK (agora-rtm-sdk 2.2.4) - Apache License (per its package.json),
+Agora Lab. https://www.npmjs.com/package/agora-rtm-sdk - fetched by
+tools/setup_agora_rtm.py into engines/agora-rtm/ with its package metadata.
+Playwright for Python - Apache License 2.0, https://github.com/microsoft/playwright-python
+cryptography - Apache License 2.0 or BSD 3-Clause, https://github.com/pyca/cryptography

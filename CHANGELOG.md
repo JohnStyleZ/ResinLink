@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — ELEGOO cloud control (local test build)
+
+- Added **Cloud control (ELEGOO)…** (sidebar, or `--cloud`) for stock-firmware printers that only accept commands through ELEGOO's cloud: ELEGOO account sign-in, printer discovery from the account, live Z/light/print/exposure status, Z move up/down (≤200 mm, confirmation over 10 mm), home, emergency motor stop, light on/off, file list and info for Internal/USB, start/pause/resume/stop print, print history, printer rename, delete files with confirmation, and live exposure/bottom-layer changes (Cmd 135, seconds in the UI, milliseconds on the wire) with warnings.
+- New modules: `resinlink_cloud.py` (Matrix login encryption, token cache, message builders, request/reply link), `resinlink_rtm.py` (Agora RTM web SDK in headless Edge/Chromium through Playwright for Python; no Node.js), `resinlink_cloud_ui.py` (window).
+- Tokens are cached per user in app-data (`cloud-session.json`); passwords are never stored. State-changing commands are sent at most once.
+- Commands the ELEGOO app sends but this firmware lacks (153-156, 162, 403) are rejected.
+- Added `tools/setup_agora_rtm.py` (pinned, SHA-256-checked SDK download) and `tools/cloud_smoke.py` (read-only command-line check).
+- Validation: 108 offline tests (36 new: crypto known-answer, RSA key wrapping, envelopes, limits, Matrix client and RTM link with fakes, window confirmations). Live read-only check on a Saturn 4 Ultra 16K (V1.5.9): sign-in, status (Z 178.85 mm), attributes, 101 Internal files, file info, 50 history records. Motion, light, print, delete, rename and exposure were not sent by automated tests.
+
 ## 0.7.2-beta.3 — protected installation folders
 
 - Fixed startup Access Denied errors when extracted under Program Files or another protected directory.

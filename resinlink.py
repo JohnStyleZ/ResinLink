@@ -282,6 +282,7 @@ class MainWindow(QMainWindow):
         self.files = []
         self.local_files = []
         self.camera_worker = None
+        self.cloud_window = None
         self.camera_image = None
         self.pending = {}
         self.last_queue_states = {}
@@ -347,6 +348,9 @@ class MainWindow(QMainWindow):
         side.addWidget(self.network_hint)
         side.addWidget(button('+ Add printer by IP', self.add_ip))
         side.addWidget(button('Connection settings', self.connection_settings))
+        self.cloud_button = button('Cloud control (ELEGOO)…', self.open_cloud)
+        self.cloud_button.setToolTip('Control a stock-firmware printer through the ELEGOO cloud (internet required).')
+        side.addWidget(self.cloud_button)
         side.addSpacing(16)
         side.addWidget(label(f'Version {core.VERSION} · SDCP resin', 'muted'))
         outer.addWidget(sidebar)
@@ -646,6 +650,18 @@ class MainWindow(QMainWindow):
                 raise RuntimeError('No SDCP discovery response from that IP. Check power, Wi-Fi, and firewall.')
             self.found_printers(matching)
         self.task('manual-discovery', lambda: core.discover([ip], 2), done)
+
+    def open_cloud(self):
+        if self.cloud_window is None:
+            try:
+                from resinlink_cloud_ui import CloudWindow
+                self.cloud_window = CloudWindow(self.data_dir, self)
+            except Exception as error:
+                QMessageBox.warning(self, 'Cloud control', 'Cloud control could not start: ' + str(error))
+                return
+        self.cloud_window.show()
+        self.cloud_window.raise_()
+        self.cloud_window.activateWindow()
 
     def connection_settings(self):
         p = self.current_printer()
@@ -1733,6 +1749,8 @@ class MainWindow(QMainWindow):
                 return
         self.transfers.shutdown()
         self.stop_camera()
+        if self.cloud_window is not None:
+            self.cloud_window.close()
         for monitor in self.monitors.values():
             monitor.stop.set()
         self.save_settings()
@@ -1745,6 +1763,7 @@ def main():
     parser.add_argument('--experimental-parameters', action='store_true', help='Enable unsupported legacy parameter research controls (not working on tested firmware)')
     parser.add_argument('--data-dir', type=Path)
     parser.add_argument('--smoke', action='store_true', help='Open briefly and exit for packaging checks')
+    parser.add_argument('--cloud', action='store_true', help='Open ELEGOO cloud control at startup')
     parser.add_argument('--verify-build', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     application = QApplication(sys.argv[:1])
@@ -1773,6 +1792,8 @@ def main():
         QMessageBox.critical(None, 'Cannot open application data', str(error))
         return 1
     window.show()
+    if args.cloud:
+        QTimer.singleShot(300, window.open_cloud)
     if args.smoke:
         QTimer.singleShot(1000, window.close)
     if args.verify_build:

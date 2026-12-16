@@ -33,3 +33,18 @@ Editing a file does not update a job already loaded or paused on the printer. GO
 Review a job before **Upload & print…** or **Print…**. Pause, resume and stop use the current active task; stop requires confirmation. Timelapse can be configured while idle before a new job starts.
 
 Live exposure/rest/layer adjustments are unsupported on tested firmware. Research controls are hidden unless started with `--experimental-parameters`; that flag does not make the legacy command route work. Heater and speed-mode setters have not been mapped. Use the touchscreen for those controls.
+
+## ELEGOO cloud control (stock firmware)
+
+Stock Saturn 4 Ultra 16K firmware accepts motion, light and job commands only through ELEGOO's cloud (the same route the ELEGOO app uses). Open **Cloud control (ELEGOO)…** in the sidebar, or start with `--cloud`.
+
+- **Sign in** with the ELEGOO account the printer is bound to. The password is encrypted and sent only to ELEGOO; it is never saved. Session tokens are cached in `cloud-session.json` in the app-data folder until you choose **Sign out**. `ELEGOO_EMAIL` / `ELEGOO_PASSWORD` environment variables prefill the dialog.
+- **Live status** refreshes every 5 seconds: Z position, light, release-film cycles, firmware, and for a running print the file, layer progress and current exposure.
+- **Z axis**: move up or down by 0.01-200 mm. Moves over 10 mm ask for confirmation; moves and homing are blocked while a print is active. **STOP MOTION** sends the motor stop command at any time.
+- **Light** on/off, **Pause / Resume / Stop print** (stop asks first) and **Rename printer**.
+- **Live exposure**: change normal/bottom exposure (0.001-99.999 s, sent as milliseconds) and bottom layers of the running print. A confirmation lists the changes with warnings (idle printer, more than 2x change, very long normal or short bottom exposure).
+- **Files**: list Internal or USB storage, read file info, start a print (asks first) and delete files (asks first, cannot be undone).
+- **History**: the printer's recent jobs and details.
+
+The firmware has no cloud command for fans, camera, timelapse toggle, heater or auto-feed; the ELEGOO app's buttons for those are not offered. A state-changing command is sent at most once: if the cloud connection drops before the printer confirms, ResinLink says so and does not resend; check the status first.
+

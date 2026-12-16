@@ -14,6 +14,8 @@ The initial device set consisted of Saturn 4 Ultra 16K printers on firmware V1.5
 | Start/pause/resume/stop and timelapse writes | Command construction, task guards and queue behavior covered by mocks | No broad hardware validation claimed |
 | Live parameter adjustment | Legacy command test timed out and operator observed no change | Unsupported; hidden by default |
 | Heater and speed mode | No verified setter | Touchscreen only in this client |
+| ELEGOO cloud: sign-in, printer list, status (Cmd 0/1/2), file list/info (144/138), history (136/137) | Read-only live checks on V1.5.9 through the ELEGOO cloud, 2026-12-15 | Needs internet and an ELEGOO account the printer is bound to |
+| ELEGOO cloud: Z move (134) | One 1 mm move confirmed by the operator during protocol research | Home, emergency stop, light, rename, print start/pause/resume/stop, delete and live exposure (135) are built from the firmware command table but not yet hardware-verified |
 
 The unit suite runs offline with generated data and mocks. Additional local UI tests exercised direct value entry, history filtering, confirmed reprint queueing, hover thumbnails and long-path alignment. Private slice files, device addresses, screenshots and firmware artifacts are not included as fixtures.
 
