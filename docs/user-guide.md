@@ -36,9 +36,14 @@ Live exposure/rest/layer adjustments are unsupported on tested firmware. Researc
 
 ## ELEGOO cloud control (stock firmware)
 
-Stock Saturn 4 Ultra 16K firmware accepts motion, light and job commands only through ELEGOO's cloud (the same route the ELEGOO app uses). Click **Cloud control (ELEGOO)** in the sidebar to show the cloud page in the dashboard area, or start with `--cloud`. Click a LAN printer to return to the LAN dashboard.
+Stock Saturn 4 Ultra 16K firmware accepts motion, light and job commands only through ELEGOO's cloud (the same route the ELEGOO app uses). Cloud control lives on the normal dashboard; there is no separate page.
 
-- **Sign in** inline with the ELEGOO account the printer is bound to, using **Password** or **Email code** (Send code → enter the e-mailed code → Sign in). The password is never saved. You stay signed in: the session in `cloud-session.json` (app-data folder) is restored and renewed automatically; only **Sign out**, or ELEGOO rejecting the session, shows the form again.
+- **Local | Cloud** above the printer list: Local shows LAN printers; Cloud shows the printers on your ELEGOO account (marked ☁). Choosing Cloud while signed out opens the sign-in popup. The last choice is remembered; `--cloud` starts in Cloud.
+- **Cloud printer selected**: status cards, Internal/USB file list, Print, Delete, History and Pause/Resume/Stop all go through the cloud. Upload, download, relay and camera are LAN-only and stay disabled.
+- **LAN printer selected**: everything works over LAN as before. If the same printer (mainboard ID / serial) is on your signed-in account, the list shows ☁ and the **ELEGOO CLOUD** strip under the status cards is enabled.
+- **ELEGOO CLOUD strip**: connection indicator, Z position, distance, ▲ Up / ▼ Down, Home Z…, ■ STOP, Light on/off, Exposure… (during prints) and Rename…. Signed out, it is disabled and shows **Sign in to ELEGOO cloud to enable**.
+
+- **Sign in** in a popup (sidebar **Cloud control (ELEGOO)**, the strip's hint button, or choosing Cloud) with the ELEGOO account the printer is bound to, using **Password** or **Email code** (Send code → enter the e-mailed code → Sign in). The password is never saved. You stay signed in: the session in `cloud-session.json` (app-data folder) is restored and renewed automatically; only **Sign out** (in the account popup the same sidebar button opens when signed in), or ELEGOO rejecting the session, asks you to sign in again.
 - **Connection** starts by itself after sign-in (the only printer, or the last one used when several are bound) and reconnects automatically. The coloured indicator shows Connected, Connecting, Offline — retrying, or Paused — in use elsewhere (ElegooSlicer or another ResinLink took the connection; close it and click **Reconnect**).
 - **Live status** refreshes every 5 seconds: Z position, light, release-film cycles, firmware, and for a running print the file, layer progress and current exposure.
 - **Z axis**: move up or down by 0.01-200 mm. Moves over 10 mm ask for confirmation; moves and homing are blocked while a print is active. **STOP MOTION** sends the motor stop command at any time.

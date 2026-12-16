@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QPaint
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QMenu,
-    QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QCheckBox, QDoubleSpinBox, QSpinBox, QSystemTrayIcon)
+    QSizePolicy, QSplitter, QTabWidget, QButtonGroup, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QCheckBox, QDoubleSpinBox, QSpinBox, QSystemTrayIcon)
 
 import resinlink_core as core
 from resinlink_paths import default_data_dir, default_download_dir
@@ -29,6 +29,7 @@ from resinlink_print import control_print, set_timelapse, PARAMETERS, test_param
 from resinlink_slice import FIELDS as SLICE_FIELDS, inspect_slice, save_modified_slice
 from resinlink_history import fetch_history, read_cache, locate_history_file, history_preview
 
+CLOUD_PREFIX = 'cloud:'
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 STYLE = '''
 QWidget { background:#171b1e; color:#e7ebed; font-family:"Segoe UI"; font-size:13px; }
@@ -49,6 +50,8 @@ QPushButton#primary:hover { background:#d0f0da; }
 QPushButton#primary:disabled { background:#34483b; color:#7a9483; border-color:#34483b; }
 QPushButton#danger { color:#f0b4ac; }
 QPushButton#danger:disabled { color:#637077; }
+QPushButton#segment { border-radius:0; padding:5px 10px; }
+QPushButton#segment:checked { background:#b9e4c7; color:#12281b; border-color:#b9e4c7; font-weight:600; }
 QLineEdit, QComboBox { border:1px solid #3b474c; background:#111719; border-radius:4px; padding:7px; selection-background-color:#406650; }
 QLineEdit:focus { border-color:#9dceb0; }
 QListWidget { background:#101416; border:0; outline:0; }
@@ -282,7 +285,6 @@ class MainWindow(QMainWindow):
         self.files = []
         self.local_files = []
         self.camera_worker = None
-        self.cloud_panel = None
         self.camera_image = None
         self.pending = {}
         self.last_queue_states = {}
@@ -308,8 +310,17 @@ class MainWindow(QMainWindow):
             self.tray.show()
         self.resize(1500, 930)
         self.setMinimumSize(1120, 760)
+        from resinlink_cloud_ui import CloudController
+        self.cloud = CloudController(self.data_dir, self.settings, self.save_settings, parent=self)
+        mode = self.settings.get('printer_list_mode', 'local')
+        self.list_mode = mode if mode in ('local', 'cloud') else 'local'
         self.build()
         self.build_hover_preview()
+        self.cloud.printers_changed.connect(self.on_cloud_printers)
+        self.cloud.account_changed.connect(self.on_cloud_account)
+        self.cloud.state_changed.connect(self.on_cloud_state)
+        self.cloud.status_changed.connect(self.on_cloud_status)
+        self.cloud.message.connect(lambda text: self.statusBar().showMessage(text, 8000))
         self.transfers = TransferQueue(self.data_dir, self.events.queue.emit, self.console_credentials.get)
         self.on_queue(self.transfers.snapshot())
         self.refresh_printer_list()
@@ -317,9 +328,12 @@ class MainWindow(QMainWindow):
         self.local_folder = Path(self.settings.get('local_folder', str(default_folder)))
         self.load_local()
         self.statusBar().showMessage('Ready · LAN connections only')
+        self.on_cloud_account()
+        if self.list_mode == 'cloud':
+            self.set_list_mode('cloud', ask=False)
         if not offline:
             QTimer.singleShot(250, self.scan)
-            QTimer.singleShot(1500, self.restore_cloud_session)
+            QTimer.singleShot(1200, self.cloud.start)
 
     def build(self):
         central = QWidget()
@@ -338,12 +352,28 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.addWidget(label('PRINTERS', 'eyebrow'))
         row.addStretch()
-        self.scan_button = button('Discover', self.scan)
+        self.scan_button = button('Discover', self.scan_or_refresh)
         row.addWidget(self.scan_button)
         side.addLayout(row)
+        modes = QHBoxLayout()
+        modes.setSpacing(0)
+        self.mode_group = QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+        self.local_mode_button = QPushButton('Local')
+        self.cloud_mode_button = QPushButton('Cloud')
+        for b, m, tip in ((self.local_mode_button, 'local', 'Printers found on your local network (LAN)'),
+                          (self.cloud_mode_button, 'cloud', 'Printers bound to your ELEGOO account (over the internet)')):
+            b.setObjectName('segment')
+            b.setCheckable(True)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda checked=False, value=m: self.set_list_mode(value))
+            self.mode_group.addButton(b)
+            modes.addWidget(b, 1)
+        self.local_mode_button.setChecked(self.list_mode == 'local')
+        self.cloud_mode_button.setChecked(self.list_mode == 'cloud')
+        side.addLayout(modes)
         self.device_list = QListWidget()
         self.device_list.currentItemChanged.connect(self.select_printer)
-        self.device_list.itemClicked.connect(lambda item: self.show_lan_view())
         side.addWidget(self.device_list, 1)
         self.network_hint = label('Discover printers on your network, or add one by IP.', 'muted')
         self.network_hint.setWordWrap(True)
@@ -351,7 +381,7 @@ class MainWindow(QMainWindow):
         side.addWidget(button('+ Add printer by IP', self.add_ip))
         side.addWidget(button('Connection settings', self.connection_settings))
         self.cloud_button = button('Cloud control (ELEGOO)', self.open_cloud)
-        self.cloud_button.setToolTip('Control a stock-firmware printer through the ELEGOO cloud (internet required).')
+        self.cloud_button.setToolTip('Sign in to ELEGOO cloud for Z, light, exposure and rename controls (internet required).')
         side.addWidget(self.cloud_button)
         side.addSpacing(16)
         side.addWidget(label(f'Version {core.VERSION} · SDCP resin', 'muted'))
@@ -435,6 +465,9 @@ class MainWindow(QMainWindow):
         telemetry.addLayout(print_controls)
         live_row.addLayout(telemetry, 5)
         work.addLayout(live_row)
+        from resinlink_cloud_ui import CloudSection
+        self.cloud_section = CloudSection(self.cloud, self.cloud_serial, self.lan_printing, self.open_cloud)
+        work.addWidget(self.cloud_section)
 
         panes = QSplitter(Qt.Orientation.Horizontal)
         local = QWidget()
@@ -551,10 +584,7 @@ class MainWindow(QMainWindow):
         self.transfer_details.hide()
         transfer_layout.addWidget(self.transfer_details)
         main.addWidget(transfer_page)
-        self.view_stack = QStackedWidget()
-        self.view_stack.addWidget(body)
-        self.lan_view = body
-        outer.addWidget(self.view_stack, 1)
+        outer.addWidget(body, 1)
         self.update_actions()
 
     def save_settings(self):
@@ -618,7 +648,7 @@ class MainWindow(QMainWindow):
         self.refresh_printer_list()
         self.network_hint.setText(f'{len(printers)} printer(s) found on this scan. If one is missing, add its IP.')
         self.save_settings()
-        if not self.selected and self.printers:
+        if not self.selected and self.printers and self.list_mode == 'local':
             self.device_list.setCurrentRow(0)
         self.statusBar().showMessage(f'Discovery complete · {len(printers)} printer(s) responded')
 
@@ -627,10 +657,29 @@ class MainWindow(QMainWindow):
         self.device_list.blockSignals(True)
         self.device_list.clear()
         chosen = None
+        if self.list_mode == 'cloud':
+            for cp in self.cloud.printers:
+                board = CLOUD_PREFIX + cp.serial
+                live = self.cloud.serial == cp.serial
+                status = {'connected': 'Online (cloud)', 'connecting': 'Connecting…', 'offline': 'Offline — retrying',
+                          'kicked': 'Paused — in use elsewhere'}.get(self.cloud.state, 'Cloud') if live else 'Cloud'
+                if live and self.cloud.connected and self.cloud.status:
+                    status = 'Printing (cloud)' if self.cloud.status.get('printing') else 'Idle (cloud)'
+                item = QListWidgetItem(f'☁ {cp.name}\nELEGOO cloud  ·  {status}')
+                item.setData(Qt.ItemDataRole.UserRole, board)
+                item.setToolTip(f'{cp.model}\nSerial {cp.serial}\nControlled through the ELEGOO cloud')
+                self.device_list.addItem(item)
+                if board == selected:
+                    chosen = item
+            if chosen:
+                self.device_list.setCurrentItem(chosen)
+            self.device_list.blockSignals(False)
+            return
+        cloud_serials = self.cloud.serials() if self.cloud.signed_in else set()
         for board, p in self.printers.items():
             state = self.states.get(board, {})
             status = core.machine_status(state.get('status', {})) if state.get('online') else 'Connecting / offline'
-            item = QListWidgetItem(f'{p.name}\n{p.ip}  ·  {status}')
+            item = QListWidgetItem(f'{p.name}\n{p.ip}  ·  {status}' + ('  ·  ☁' if board in cloud_serials else ''))
             item.setData(Qt.ItemDataRole.UserRole, board)
             item.setToolTip(f'{p.model}\nFirmware {p.firmware}\n{p.ip}')
             self.device_list.addItem(item)
@@ -656,47 +705,238 @@ class MainWindow(QMainWindow):
             self.found_printers(matching)
         self.task('manual-discovery', lambda: core.discover([ip], 2), done)
 
-    def ensure_cloud_panel(self):
-        if self.cloud_panel is None:
-            from resinlink_cloud_ui import CloudPanel
-            self.cloud_panel = CloudPanel(self.data_dir, self, settings=self.settings, save_settings=self.save_settings)
-            self.view_stack.addWidget(self.cloud_panel)
-        return self.cloud_panel
+    # ------------------------------------------------------------------ ELEGOO cloud integration
+    def is_cloud_selected(self):
+        return isinstance(self.selected, str) and self.selected.startswith(CLOUD_PREFIX)
+
+    def cloud_serial(self):
+        """Cloud serial of the selected dashboard printer: a Cloud-mode entry, or a LAN printer whose
+        MainboardID matches a printer on the signed-in account."""
+        if self.is_cloud_selected():
+            return self.selected[len(CLOUD_PREFIX):]
+        if self.selected and self.cloud.signed_in and self.selected in self.cloud.serials():
+            return self.selected
+        return None
+
+    def lan_printing(self):
+        state = self.states.get(self.selected, {}) if not self.is_cloud_selected() else {}
+        return bool(state.get('online') and core.machine_status(state.get('status', {})) == 'Printing')
 
     def open_cloud(self):
-        """Show ELEGOO cloud control in the dashboard area (sign-in form inline when needed)."""
-        try:
-            panel = self.ensure_cloud_panel()
-        except Exception as error:
-            QMessageBox.warning(self, 'Cloud control', 'Cloud control could not start: ' + str(error))
+        """Sidebar button: sign-in popup when signed out, account popup when signed in."""
+        from resinlink_cloud_ui import AccountDialog, SignInDialog
+        if self.cloud.signed_in:
+            AccountDialog(self.cloud, self).exec()
+            return True
+        return SignInDialog(self.cloud, self).exec() == QDialog.DialogCode.Accepted
+
+    def set_list_mode(self, mode, ask=True):
+        if mode not in ('local', 'cloud'):
+            mode = 'local'
+        if mode == 'cloud' and ask and not self.cloud.signed_in and not self.offline:
+            if not self.open_cloud() and not self.cloud.signed_in:
+                mode = 'local'
+        self.list_mode = mode
+        for b, m in ((self.local_mode_button, 'local'), (self.cloud_mode_button, 'cloud')):
+            b.blockSignals(True)
+            b.setChecked(m == mode)
+            b.blockSignals(False)
+        if self.settings.get('printer_list_mode') != mode:
+            self.settings['printer_list_mode'] = mode
+            self.save_settings()
+        self.scan_button.setText('Discover' if mode == 'local' else 'Refresh')
+        self.network_hint.setText('Discover printers on your network, or add one by IP.' if mode == 'local' else
+                                  'Printers bound to your ELEGOO account. Status and controls come over the cloud.'
+                                  if self.cloud.signed_in else 'Sign in to ELEGOO cloud to list your account printers.')
+        if (mode == 'cloud') != self.is_cloud_selected() and self.selected is not None:
+            self.clear_selection()
+        self.refresh_printer_list()
+        if self.selected is None and self.device_list.count():
+            self.device_list.setCurrentRow(0)
+
+    def scan_or_refresh(self):
+        if self.list_mode == 'cloud':
+            if self.cloud.signed_in:
+                self.cloud.load_printers()
+            else:
+                self.open_cloud()
+        else:
+            self.scan()
+
+    def clear_selection(self):
+        self.stop_camera()
+        self.selected = None
+        self.files = []
+        self.fill_remote()
+        self.printer_title.setText('Your printer workspace')
+        self.printer_subtitle.setText('Discover a printer to browse files and see its status.')
+        self.render_status()
+        self.update_actions()
+        self.cloud_section.update_view()
+
+    def on_cloud_printers(self):
+        if self.list_mode == 'cloud':
+            if self.is_cloud_selected() and not self.cloud.find(self.cloud_serial()):
+                self.clear_selection()
+            self.network_hint.setText('Printers bound to your ELEGOO account. Status and controls come over the cloud.'
+                                      if self.cloud.signed_in else 'Sign in to ELEGOO cloud to list your account printers.')
+        self.refresh_printer_list()
+        if self.list_mode == 'cloud' and self.selected is None and self.device_list.count():
+            self.device_list.setCurrentRow(0)
+        serial = self.cloud_serial()
+        if serial:
+            self.cloud.want(serial)
+        self.cloud_section.update_view()
+
+    def on_cloud_account(self):
+        signed = self.cloud.signed_in
+        self.cloud_button.setToolTip(('Signed in to ELEGOO cloud as ' + (self.cloud.email or 'your account')) if signed else
+                                     'Sign in to ELEGOO cloud for Z, light, exposure and rename controls (internet required).')
+        self.cloud_button.setText('ELEGOO cloud account' if signed else 'Cloud control (ELEGOO)')
+        if not signed and self.list_mode == 'cloud':
+            self.on_cloud_printers()
+
+    def on_cloud_state(self, state, text):
+        if self.list_mode == 'cloud':
+            self.refresh_printer_list()
+        if self.is_cloud_selected():
+            self.render_status()
+            self.update_actions()
+            if state == 'connected' and not self.files:
+                self.refresh_files()
+
+    def on_cloud_status(self):
+        if self.is_cloud_selected():
+            self.render_status()
+            self.update_actions()
+
+    def render_cloud_status(self):
+        serial = self.cloud_serial()
+        connected = self.cloud.connected and self.cloud.serial == serial
+        if not connected:
+            self.state_label.setText('Cloud · ' + {'connecting': 'connecting', 'offline': 'offline',
+                                                   'kicked': 'paused'}.get(self.cloud.state, 'not connected'))
+            self.connection_label.setText(self.cloud.state_text or 'Waiting for the ELEGOO cloud connection…')
+            self.print_progress.setValue(0)
+            self.job_label.setText('Waiting for printer')
+            self.layer_label.setText('Layers —')
+            self.time_label.setText('Elapsed —   ·   Remaining —')
+            self.temp_label.setText('Tank —   ·   UV LED —')
+            self.memory_label.setText('Storage —   ·   Release film —')
             return
-        self.view_stack.setCurrentWidget(panel)
-        panel.set_page_visible(True)
-        self.set_sidebar_active(self.cloud_button, True)
-        self.device_list.clearSelection()
+        s, device = self.cloud.status, self.cloud.device
+        printing = bool(s.get('printing'))
+        self.state_label.setText('Printing' if printing else 'Idle')
+        self.job_label.setText((s.get('file') or 'Print in progress').rsplit('/', 1)[-1] if printing else 'No active print')
+        self.print_progress.setValue(int(100 * s.get('layer', 0) / s['layers']) if printing and s.get('layers') else 0)
+        self.layer_label.setText(f"Layer {s.get('layer', 0):,} / {s.get('layers', 0):,}  ·  exposure {s.get('normal_exposure_s', 0):.3f} s"
+                                 if printing else 'Printer is idle')
+        self.time_label.setText(f"Z {s['z']:.2f} mm" if isinstance(s.get('z'), (int, float)) else 'Z —')
+        self.temp_label.setText('Light ' + ('on' if s.get('light_on') else 'off') if s.get('light_on') is not None else 'Light —')
+        film, memory = s.get('release_film'), device.get('RemainingMemory')
+        parts = []
+        if isinstance(memory, int):
+            parts.append('Free storage ' + human_size(memory))
+        if isinstance(film, int):
+            parts.append(f'Release film {film:,}' + (f" / {s['release_film_max']:,}" if s.get('release_film_max') else '') + ' cycles')
+        self.memory_label.setText('   ·   '.join(parts) or 'Storage —')
+        self.connection_label.setText(f"Connected through ELEGOO cloud  ·  Firmware {s.get('firmware') or '—'}  ·  Status every 5 seconds")
 
-    def show_lan_view(self):
-        if self.view_stack.currentWidget() is not self.lan_view:
-            self.view_stack.setCurrentWidget(self.lan_view)
-            if self.cloud_panel is not None:
-                self.cloud_panel.set_page_visible(False)
-            self.set_sidebar_active(self.cloud_button, False)
+    def cloud_update_actions(self):
+        serial = self.cloud_serial()
+        connected = self.cloud.connected and self.cloud.serial == serial
+        printing = self.cloud.printing()
+        remote = [f for f in self.selected_data(self.remote_table) if not f.get('is_dir')]
+        for b in (self.upload_button, self.upload_print_button, self.download_button, self.relay_button,
+                  self.camera_button, self.camera_settings_button, self.print_settings_button):
+            b.setEnabled(False)
+        self.start_print_button.setEnabled(connected and not printing and len(remote) == 1)
+        self.delete_button.setEnabled(connected and not printing and bool(remote))
+        self.history_button.setEnabled(connected)
+        for b in (self.pause_button, self.resume_button, self.stop_button):
+            b.setEnabled(connected and printing)
+        self.refresh_button.setEnabled(connected and 'files' not in self.cloud.pending)
+        self.delete_button.setToolTip('Delete selected printer files over ELEGOO cloud after confirmation.')
 
-    def set_sidebar_active(self, widget, active):
-        widget.setObjectName('primary' if active else '')
-        widget.style().unpolish(widget)
-        widget.style().polish(widget)
-
-    def restore_cloud_session(self):
-        """Background restore of a cached ELEGOO session so cloud control is ready without clicks."""
-        if self.offline or self.cloud_panel is not None:
+    def cloud_refresh_files(self):
+        path = '/usb' if self.current_volume() == 'usb' else '/local'
+        serial = self.cloud_serial()
+        self.file_summary.setText('Reading printer files over ELEGOO cloud…')
+        def done(items):
+            if self.cloud_serial() != serial:
+                return
+            self.files = [{'name': str(i.get('Name', '')).rsplit('/', 1)[-1], 'size': None, 'is_dir': False,
+                           'cloud_path': i.get('Name'), 'volume': 'usb' if path == '/usb' else 'internal',
+                           'layer_height': i.get('LayerHeight'), 'ticks': i.get('TotalTicks')} for i in items if i.get('Name')]
+            self.fill_remote()
+            self.file_summary.setText(f'{len(self.files)} slices  ·  {path}  ·  via ELEGOO cloud')
+            self.update_actions()
+        def failed(error):
+            self.file_summary.setText('Cloud file list failed: ' + str(error))
+            self.update_actions()
+        if not (self.cloud.connected and self.cloud.serial == serial):
+            self.file_summary.setText('Waiting for the ELEGOO cloud connection…')
             return
+        self.cloud.list_files(path, done, failed)
+
+    def cloud_print_selected(self):
+        files = [f for f in self.selected_data(self.remote_table) if not f.get('is_dir')]
+        if len(files) != 1 or self.cloud.printing():
+            return
+        from resinlink_cloud_ui import confirm
+        import resinlink_cloud as cloud
         try:
-            from resinlink_cloud import SESSION_FILE
-            if (self.data_dir / SESSION_FILE).is_file():
-                self.ensure_cloud_panel()
-        except Exception as error:
-            self.statusBar().showMessage('Cloud control unavailable: ' + str(error))
+            message = cloud.start_print(files[0]['cloud_path'], 0, self.cloud.model())
+        except ValueError as error:
+            QMessageBox.warning(self, 'Print', str(error))
+            return
+        if confirm(self, 'Start print', f"Start printing {files[0]['name']} over ELEGOO cloud now?\n\n"
+                   'Check resin level, vat and build plate first.'):
+            self.cloud.request('start-print', message)
+
+    def cloud_delete_selected(self):
+        files = [f for f in self.selected_data(self.remote_table) if not f.get('is_dir')]
+        from resinlink_cloud_ui import confirm
+        import resinlink_cloud as cloud
+        try:
+            message = cloud.delete_files([f['cloud_path'] for f in files], self.cloud.model())
+        except ValueError as error:
+            QMessageBox.warning(self, 'Delete', str(error))
+            return
+        names = '\n'.join(f['name'] for f in files[:8]) + (f'\n…and {len(files)-8} more' if len(files) > 8 else '')
+        if confirm(self, 'Delete printer files?', f'Permanently delete {len(files)} file(s) from the printer over ELEGOO cloud?\n\n{names}'):
+            self.cloud.request('delete', message, lambda reply: QTimer.singleShot(1200, self.refresh_files))
+
+    def cloud_print_action(self, action):
+        from resinlink_cloud_ui import confirm
+        import resinlink_cloud as cloud
+        if action == 'stop' and not confirm(self, 'Stop print?', 'Stop the current print over ELEGOO cloud? It cannot be resumed.'):
+            return
+        self.cloud.request('print-action', cloud.print_action(action, self.cloud.model()))
+
+    def cloud_file_info(self):
+        files = [f for f in self.selected_data(self.remote_table) if not f.get('is_dir')]
+        if len(files) != 1:
+            return
+        import resinlink_cloud as cloud
+        def done(reply):
+            d = reply['Data']
+            QMessageBox.information(self, 'File info', f"{d.get('Name', files[0]['name'])}\n{d.get('TotalLayer', '?')} layers · "
+                                    f"{float(d.get('LayerHeight') or 0):.3f} mm · {(d.get('FileSize') or 0) / 1e6:.1f} MB · "
+                                    f"resin {d.get('ResinName') or '—'}")
+        self.statusBar().showMessage('Reading file info over ELEGOO cloud (can take 10+ seconds)…')
+        self.cloud.request('file-info', cloud.file_info(files[0]['cloud_path'], self.cloud.model()), done)
+
+    def cloud_remote_menu(self):
+        menu = QMenu(self)
+        action = menu.addAction('Print…', self.cloud_print_selected)
+        action.setEnabled(self.start_print_button.isEnabled())
+        action = menu.addAction('File info', self.cloud_file_info)
+        action.setEnabled(self.start_print_button.isEnabled() or self.delete_button.isEnabled())
+        menu.addSeparator()
+        action = menu.addAction('Delete…', self.cloud_delete_selected)
+        action.setEnabled(self.delete_button.isEnabled())
+        return menu
 
     def connection_settings(self):
         p = self.current_printer()
@@ -781,6 +1021,8 @@ class MainWindow(QMainWindow):
         if not item.isSelected():
             self.remote_table.clearSelection()
             self.remote_table.selectRow(item.row())
+        if self.is_cloud_selected():
+            return self.cloud_remote_menu()
         menu = QMenu(self)
         selected = self.selected_data(self.remote_table)
         if len(selected) == 1 and selected[0].get('is_dir'):
@@ -984,6 +1226,10 @@ class MainWindow(QMainWindow):
         self.notify_queued(1)
 
     def show_print_history(self):
+        if self.is_cloud_selected():
+            from resinlink_cloud_ui import CloudHistoryDialog
+            CloudHistoryDialog(self.cloud, self).exec()
+            return
         p=self.current_printer()
         if not p:return
         cache=self.data_dir/'history'/(uuid.uuid5(uuid.NAMESPACE_OID,p.board).hex+'.json')
@@ -1109,6 +1355,8 @@ class MainWindow(QMainWindow):
         self.notify_queued(1);self.update_actions()
 
     def print_selected_remote(self):
+        if self.is_cloud_selected():
+            return self.cloud_print_selected()
         files=self.selected_data(self.remote_table);p=self.current_printer()
         if not p or len(files)!=1 or files[0].get('is_dir'):return
         entry=files[0]
@@ -1118,6 +1366,8 @@ class MainWindow(QMainWindow):
         self.notify_queued(1);self.update_actions()
 
     def current_print_action(self,action):
+        if self.is_cloud_selected():
+            return self.cloud_print_action(action)
         p=self.current_printer()
         if not p:return
         info=self.states.get(p.board,{}).get('status',{}).get('PrintInfo',{})
@@ -1379,6 +1629,19 @@ class MainWindow(QMainWindow):
         self.up_button.setEnabled(False)
         self.files = []
         self.fill_remote()
+        if self.is_cloud_selected():
+            cp = self.cloud.find(self.cloud_serial())
+            self.printer_title.setText(cp.name if cp else 'Cloud printer')
+            self.printer_subtitle.setText(f'{cp.model if cp else ""}  /  via ELEGOO cloud  /  Serial {self.cloud_serial()}')
+            self.cloud.want(self.cloud_serial())
+            self.render_status()
+            self.update_actions()
+            self.cloud_section.update_view()
+            self.refresh_files()
+            return
+        if self.cloud.signed_in and board in self.cloud.serials():
+            self.cloud.want(board)
+        self.cloud_section.update_view()
         p = self.current_printer()
         self.printer_title.setText(p.name)
         self.printer_subtitle.setText(f'{p.model}  /  {p.ip}  /  Firmware {p.firmware}')
@@ -1388,6 +1651,9 @@ class MainWindow(QMainWindow):
             self.refresh_files()
 
     def refresh_files(self):
+        if self.is_cloud_selected():
+            self.cloud_refresh_files()
+            return
         p = self.current_printer()
         if not p or self.offline:
             return
@@ -1518,6 +1784,10 @@ class MainWindow(QMainWindow):
         self.upload_button.setToolTip('Upload selected PC slices. Existing printer filenames are never replaced.')
         self.delete_button.setToolTip('Delete selected printer slices after confirmation. Printer must be idle.')
         self.relay_button.setToolTip('Requires another discovered printer of the same model.')
+        if self.is_cloud_selected():
+            self.cloud_update_actions()
+        if hasattr(self, 'cloud_section'):
+            self.cloud_section.update_view()
 
     def download_selected(self):
         p = self.current_printer()
@@ -1557,6 +1827,8 @@ class MainWindow(QMainWindow):
             self.notify_queued(len(files))
 
     def delete_selected(self):
+        if self.is_cloud_selected():
+            return self.cloud_delete_selected()
         p = self.current_printer()
         files = [f for f in self.selected_data(self.remote_table) if not f.get('is_dir')]
         if not p or not files:
@@ -1615,6 +1887,9 @@ class MainWindow(QMainWindow):
         self.attention_banner.setVisible(bool(self.pause_alerts))
 
     def render_status(self):
+        if self.is_cloud_selected():
+            self.render_cloud_status()
+            return
         state = self.states.get(self.selected, {})
         if not state.get('online'):
             self.state_label.setText('Not connected')
@@ -1784,8 +2059,7 @@ class MainWindow(QMainWindow):
                 return
         self.transfers.shutdown()
         self.stop_camera()
-        if self.cloud_panel is not None:
-            self.cloud_panel.shutdown()
+        self.cloud.shutdown()
         for monitor in self.monitors.values():
             monitor.stop.set()
         self.save_settings()
@@ -1843,9 +2117,10 @@ def main():
     parser.add_argument('--experimental-parameters', action='store_true', help='Enable unsupported legacy parameter research controls (not working on tested firmware)')
     parser.add_argument('--data-dir', type=Path)
     parser.add_argument('--smoke', action='store_true', help='Open briefly and exit for packaging checks')
-    parser.add_argument('--cloud', action='store_true', help='Open ELEGOO cloud control at startup')
+    parser.add_argument('--cloud', action='store_true', help='Show ELEGOO cloud printers in the printer list at startup')
     parser.add_argument('--verify-build', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--cloud-selftest', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--cloud-screenshot', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if '--cloud-selftest' in sys.argv[1:]:
         pre = argparse.ArgumentParser(add_help=False)
@@ -1879,9 +2154,38 @@ def main():
         return 1
     window.show()
     if args.cloud:
-        QTimer.singleShot(300, window.open_cloud)
+        QTimer.singleShot(300, lambda: window.set_list_mode('cloud'))
     if args.smoke:
         QTimer.singleShot(1000, window.close)
+    if args.cloud_screenshot:
+        # Hidden packaging check: Cloud list, first account printer selected, read-only status/file polling, then a PNG.
+        previous_mode = window.settings.get('printer_list_mode', 'local')
+        window.resize(1500, 950)
+        window.set_list_mode('cloud', ask=False)
+        shot = {'done': False}
+        def take_shot(success):
+            if shot['done']:
+                return
+            shot['done'] = True
+            target = Path(args.cloud_screenshot)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            window.grab().save(str(target))
+            info = {'success': success, 'signed_in': window.cloud.signed_in, 'state': window.cloud.state,
+                    'selected': window.selected, 'files': len(window.files), 'z': window.cloud.status.get('z')}
+            target.with_suffix('.json').write_text(json.dumps(info, indent=2), encoding='utf-8')
+            window.settings['printer_list_mode'] = previous_mode
+            window.save_settings()
+            shot_timer.stop()
+            window.close()
+        def inspect_shot():
+            if window.selected is None and window.device_list.count():
+                window.device_list.setCurrentRow(0)
+            if window.is_cloud_selected() and window.cloud.connected and window.cloud.status and window.files:
+                QTimer.singleShot(1500, lambda: take_shot(True))
+        shot_timer = QTimer()
+        shot_timer.timeout.connect(inspect_shot)
+        shot_timer.start(500)
+        QTimer.singleShot(90000, lambda: take_shot(False))
     if args.verify_build:
         verification = {'camera_started': False}
         def finish_check(success):

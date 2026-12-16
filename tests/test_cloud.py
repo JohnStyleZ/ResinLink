@@ -671,7 +671,7 @@ IDLE = {0: {'Cmd': 0, 'Data': {'ZPost': 178.85, 'Light': 100}},
         2: {'Cmd': 2, 'Data': {'FirmwareVersion': 'V1.5.9', 'MachineName': 'Saturn'}}}
 
 
-class CloudPanelTests(unittest.TestCase):
+class CloudUiBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication
@@ -686,28 +686,15 @@ class CloudPanelTests(unittest.TestCase):
             time.sleep(0.01)
         return False
 
-    def panel(self, matrix=None, settings=None):
-        import resinlink_cloud_ui
+    def factory(self, replies=None):
         self.links = []
         self.opened = []
-        def factory(m, printer, on_state=None):
-            link = FakeLink(dict(IDLE))
+        def make(m, printer, on_state=None):
+            link = FakeLink(dict(replies or IDLE))
             self.links.append(link)
             self.opened.append(printer.serial)
             return link
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.saved = []
-        settings = settings if settings is not None else {}
-        with patch.object(resinlink_cloud_ui.rtm, 'runtime_problem', return_value=None):
-            panel = resinlink_cloud_ui.CloudPanel(Path(folder.name), settings=settings, save_settings=lambda: self.saved.append(dict(settings)),
-                                                  matrix=matrix or FakeMatrix(), link_factory=factory)
-        panel.set_page_visible(True)
-        self.addCleanup(panel.shutdown)
-        return panel, resinlink_cloud_ui, settings
-
-    def ready(self, panel):
-        self.assertTrue(self.wait(lambda: panel.link is not None and panel.values['z'].text() == '178.85 mm'))
+        return make
 
     @property
     def link(self):
@@ -716,201 +703,348 @@ class CloudPanelTests(unittest.TestCase):
     def sent_cmds(self):
         return [m['Cmd'] for m in self.link.sent]
 
+    def controller(self, matrix=None, settings=None, replies=None):
+        import resinlink_cloud_ui
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.saved = []
+        settings = settings if settings is not None else {}
+        with patch.object(resinlink_cloud_ui.rtm, 'runtime_problem', return_value=None):
+            c = resinlink_cloud_ui.CloudController(Path(folder.name), settings, lambda: self.saved.append(dict(settings)),
+                                                   matrix=matrix or FakeMatrix(), link_factory=self.factory(replies))
+        self.addCleanup(c.shutdown)
+        return c, resinlink_cloud_ui, settings
+
+    def connected(self, c):
+        self.assertTrue(self.wait(lambda: c.connected and c.status.get('z') == 178.85))
+
+
+class CloudControllerTests(CloudUiBase):
     def test_restores_session_and_connects_without_clicks(self):
-        matrix = FakeMatrix()
-        panel, _, settings = self.panel(matrix)
-        self.ready(panel)
-        self.assertEqual(matrix.calls[0], 'restore')
-        self.assertEqual(panel.pages.currentIndex(), 1)
-        self.assertEqual(set(self.sent_cmds()), {0, 1, 2})
-        self.assertIn('Connected', panel.indicator.text())
-        self.assertFalse(hasattr(panel, 'connect_button'))
+        c, ui, settings = self.controller()
+        c.start()
+        self.connected(c)
+        self.assertEqual(self.opened, ['b020a33df5520100'])
+        self.assertIn('restore', c.matrix.calls)
         self.assertEqual(settings['cloud_printer'], 'b020a33df5520100')
-        self.assertTrue(panel.printer_combo.isHidden())
+        self.assertTrue(c.poll_timer.isActive())
+        self.assertTrue(c.token_timer.isActive())
 
-    def test_not_signed_in_shows_inline_form_with_two_methods(self):
-        panel, _, _ = self.panel(FakeMatrix(signed_in=False))
-        self.assertTrue(self.wait(lambda: panel.pages.currentIndex() == 0))
-        tabs = [panel.sign_in_tabs.tabText(i) for i in range(panel.sign_in_tabs.count())]
-        self.assertEqual(tabs, ['Password', 'Email code'])
-        self.assertEqual(self.links, [])
+    def test_signed_out_does_nothing(self):
+        c, ui, _ = self.controller(FakeMatrix(signed_in=False))
+        c.start()
+        self.app.processEvents()
+        self.assertEqual(c.state, 'signed-out')
+        self.assertEqual(self.opened, [])
 
-    def test_expired_session_returns_to_sign_in(self):
-        panel, _, _ = self.panel(FakeMatrix(restore_error=cloud.CloudAuthError('expired')))
-        self.assertTrue(self.wait(lambda: panel.pages.currentIndex() == 0))
-        self.assertIn('expired', panel.sign_in_message.text())
+    def test_revoked_session_signs_out(self):
+        c, ui, _ = self.controller(FakeMatrix(restore_error=cloud.CloudAuthError('gone', 401)))
+        c.start()
+        self.assertTrue(self.wait(lambda: c.state == 'signed-out'))
+        self.assertFalse(c.signed_in)
 
-    def test_offline_restore_keeps_session_and_retries(self):
-        matrix = FakeMatrix(restore_error=cloud.CloudNetworkError('offline'))
-        panel, _, _ = self.panel(matrix)
-        self.assertTrue(self.wait(lambda: panel.retry_timer.isActive()))
-        self.assertEqual(panel.pages.currentIndex(), 1)
-        self.assertTrue(matrix.signed_in)
-
-    def test_email_code_flow_then_auto_connect(self):
-        matrix = FakeMatrix(signed_in=False)
-        panel, _, _ = self.panel(matrix)
-        self.wait(lambda: panel.pages.currentIndex() == 0)
-        panel.sign_in_tabs.setCurrentIndex(1)
-        panel.code_email.setText('user@example.com')
-        panel.send_code()
-        self.assertTrue(self.wait(lambda: 'Code sent' in panel.sign_in_message.text()))
-        self.assertFalse(panel.send_code_button.isEnabled())
-        self.assertIn('Resend', panel.send_code_button.text())
-        panel.code_value.setText('000000')
-        panel.sign_in_code()
-        self.assertTrue(self.wait(lambda: 'incorrect' in panel.sign_in_message.text()))
-        self.assertEqual(panel.pages.currentIndex(), 0)
-        panel.code_value.setText('123456')
-        panel.sign_in_code()
-        self.ready(panel)
-        self.assertIn(('code', 'user@example.com', '123456'), matrix.calls)
+    def test_network_failure_keeps_session_and_retries(self):
+        c, ui, _ = self.controller(FakeMatrix(restore_error=cloud.CloudNetworkError('offline')))
+        c.start()
+        self.assertTrue(self.wait(lambda: c.state == 'offline'))
+        self.assertTrue(c.signed_in)
+        self.assertTrue(c.retry_timer.isActive())
 
     def test_uses_last_printer_when_several(self):
-        printers = [cloud.CloudPrinter('aaa', 'A', 'Saturn 4 Ultra 16K', 1), cloud.CloudPrinter('bbb', 'B', 'Saturn 4 Ultra 16K', 1)]
-        panel, _, _ = self.panel(FakeMatrix(printers=printers), {'cloud_printer': 'bbb'})
-        self.ready(panel)
+        printers = [cloud.CloudPrinter('aaa', 'A', 'Saturn 4 Ultra 16K', 1), cloud.CloudPrinter('bbb', 'B', 'Saturn 4 Ultra 16K', 2)]
+        c, ui, _ = self.controller(FakeMatrix(printers=printers), {'cloud_printer': 'bbb'})
+        c.start()
+        self.assertTrue(self.wait(lambda: c.connected))
         self.assertEqual(self.opened, ['bbb'])
-        self.assertFalse(panel.printer_combo.isHidden())
-        panel.printer_combo.setCurrentIndex(0)
-        self.assertTrue(self.wait(lambda: self.opened == ['bbb', 'aaa']))
-        self.assertTrue(self.links[0].closed)
+        c.want('aaa')
+        self.assertTrue(self.wait(lambda: c.serial == 'aaa' and c.connected))
+        self.assertTrue(self.links[0].closed or self.wait(lambda: self.links[0].closed))
+        self.assertEqual(ui.choose_printer(printers, 'aaa', 'bbb'), 0)
 
-    def test_reconnect_is_secondary_action(self):
-        panel, _, _ = self.panel()
-        self.ready(panel)
-        panel.reconnect()
-        self.assertEqual(self.link.reconnects, 1)
+    def test_sign_out_closes_link(self):
+        c, ui, _ = self.controller()
+        c.start()
+        self.connected(c)
+        c.sign_out()
+        self.assertFalse(c.signed_in)
+        self.assertEqual(c.printers, [])
+        self.assertIsNone(c.link)
+        self.assertTrue(self.wait(lambda: self.links[0].closed))
 
-    def test_link_state_drives_indicator_and_controls(self):
-        panel, _, _ = self.panel()
-        self.ready(panel)
-        panel._link_state(self.link, 'offline', 'Cloud connection lost; reconnecting')
-        self.assertIn('Offline', panel.indicator.text())
-        self.assertFalse(panel.up_button.isEnabled())
-        self.assertTrue(panel.stop_motion_button.isEnabled())
-        panel._link_state(self.link, 'connected', 'Connected through ELEGOO cloud')
-        self.assertTrue(self.wait(lambda: panel.up_button.isEnabled()))
 
-    def test_large_move_needs_confirmation(self):
-        panel, ui, _ = self.panel()
-        self.ready(panel)
-        self.link.sent.clear()
-        panel.distance.setValue(50)
-        with patch.object(ui.QMessageBox, 'question', return_value=ui.QMessageBox.StandardButton.No) as asked:
-            panel.move(True)
-        self.assertTrue(asked.called)
-        self.wait(lambda: False, 0.2)
-        self.assertNotIn(134, self.sent_cmds())
-        with patch.object(ui.QMessageBox, 'question', return_value=ui.QMessageBox.StandardButton.Yes):
-            panel.move(False)
+class SignInDialogTests(CloudUiBase):
+    def test_password_tab_signs_in_and_closes(self):
+        c, ui, _ = self.controller(FakeMatrix(signed_in=False))
+        dialog = ui.SignInDialog(c)
+        self.assertEqual([dialog.tabs.tabText(i) for i in range(dialog.tabs.count())], ['Password', 'Email code'])
+        dialog.pw_email.setText('me@example.com')
+        dialog.pw_password.setText('secret')
+        dialog.sign_in_password()
+        self.assertTrue(self.wait(lambda: dialog.result() == ui.QDialog.DialogCode.Accepted))
+        self.assertTrue(c.signed_in)
+        self.assertIn(('password', 'me@example.com'), c.matrix.calls)
+        self.assertTrue(self.wait(lambda: c.connected))
+
+    def test_email_code_with_cooldown(self):
+        c, ui, _ = self.controller(FakeMatrix(signed_in=False))
+        dialog = ui.SignInDialog(c)
+        dialog.code_email.setText('me@example.com')
+        dialog.send_code()
+        self.assertTrue(self.wait(lambda: dialog.cooldown > 0))
+        self.assertIn(('send', 'me@example.com'), c.matrix.calls)
+        dialog._tick()
+        self.assertFalse(dialog.send_code_button.isEnabled())
+        self.assertIn('Resend in', dialog.send_code_button.text())
+        dialog.code_value.setText('000000')
+        dialog.sign_in_code()
+        self.assertTrue(self.wait(lambda: dialog.code_button.isEnabled()))
+        self.assertFalse(c.signed_in)
+        self.assertNotEqual(dialog.result(), ui.QDialog.DialogCode.Accepted)
+        dialog.code_value.setText('123456')
+        dialog.sign_in_code()
+        self.assertTrue(self.wait(lambda: dialog.result() == ui.QDialog.DialogCode.Accepted))
+        self.assertTrue(c.signed_in)
+
+    def test_account_dialog_sign_out_confirms(self):
+        c, ui, _ = self.controller()
+        c.start()
+        self.connected(c)
+        dialog = ui.AccountDialog(c)
+        self.assertIn('user@example.com', dialog.who.text())
+        with patch.object(ui, 'confirm', return_value=False):
+            dialog.sign_out()
+        self.assertTrue(c.signed_in)
+        with patch.object(ui, 'confirm', return_value=True):
+            dialog.sign_out()
+        self.assertFalse(c.signed_in)
+
+
+class CloudSectionTests(CloudUiBase):
+    def section(self, matrix=None, replies=None, lan_printing=False, target='b020a33df5520100'):
+        c, ui, _ = self.controller(matrix, replies=replies)
+        self.opened_account = []
+        section = ui.CloudSection(c, lambda: target, lambda: lan_printing, lambda: self.opened_account.append(1))
+        return c, ui, section
+
+    def test_disabled_with_hint_when_signed_out(self):
+        c, ui, section = self.section(FakeMatrix(signed_in=False))
+        c.start()
+        section.update_view()
+        self.assertFalse(section.hint_button.isHidden())
+        self.assertEqual(section.hint_button.text(), 'Sign in to ELEGOO cloud to enable')
+        self.assertTrue(all(not b.isEnabled() for b in section.controls))
+        section.hint_button.click()
+        self.assertEqual(self.opened_account, [1])
+
+    def test_unmatched_printer_stays_disabled(self):
+        c, ui, section = self.section(target='somethingelse')
+        c.start()
+        self.connected(c)
+        self.assertEqual(section.state(), 'unmatched')
+        self.assertTrue(all(not b.isEnabled() for b in section.controls))
+
+    def test_move_rules(self):
+        c, ui, section = self.section()
+        c.start()
+        self.connected(c)
+        self.assertTrue(self.wait(lambda: section.up_button.isEnabled()))
+        section.distance.setValue(1)
+        section.move(True)
         self.assertTrue(self.wait(lambda: 134 in self.sent_cmds()))
-        move = [m for m in self.link.sent if m['Cmd'] == 134][0]
-        self.assertEqual(move['Data'], {'Axis': 'Z', 'Dir': 0, 'Dist': 50.0})
+        move = [m for m in self.link.sent if m['Cmd'] == 134][-1]
+        self.assertEqual(move['Data']['Dir'], 1)
+        self.assertEqual(move['Data']['Dist'], 1.0)
+        self.app.processEvents()
+        count = self.sent_cmds().count(134)
+        section.distance.setValue(25)
+        with patch.object(ui, 'confirm', return_value=False) as asked:
+            section.move(False)
+        asked.assert_called_once()
+        self.app.processEvents()
+        self.assertEqual(self.sent_cmds().count(134), count)
+        self.assertEqual(section.distance.maximum(), cloud.MAX_MOVE_MM)
+        with patch.object(ui, 'confirm', return_value=False) as asked:
+            section.home()
+        asked.assert_called_once()
+        self.assertNotIn(145, self.sent_cmds())
 
-    def test_small_move_sends_without_prompt_but_blocked_while_printing(self):
-        panel, ui, _ = self.panel()
-        self.ready(panel)
-        panel.distance.setValue(1)
-        with patch.object(ui.QMessageBox, 'question') as asked:
-            panel.move(True)
-        self.assertFalse(asked.called)
-        self.assertTrue(self.wait(lambda: 134 in self.sent_cmds()))
-        self.link.sent.clear()
-        panel.job = {'TaskUID': 'x', 'PrintState': 1}
+    def test_blocked_while_printing(self):
+        printing = dict(IDLE)
+        printing[1] = {'Cmd': 1, 'Data': {'TaskUID': 'abc12345', 'PrintState': 1, 'ExposureTimeNormal': 2500}}
+        c, ui, section = self.section(replies=printing)
+        c.start()
+        self.connected(c)
+        self.assertTrue(self.wait(lambda: c.printing()))
+        section.update_view()
+        self.assertFalse(section.up_button.isEnabled())
+        self.assertFalse(section.home_button.isEnabled())
+        self.assertTrue(section.exposure_button.isEnabled())
+        self.assertTrue(section.stop_motion_button.isEnabled())
         with patch.object(ui.QMessageBox, 'warning') as warned:
-            panel.move(True)
-        self.assertTrue(warned.called)
+            section.move(True)
+        warned.assert_called_once()
         self.assertNotIn(134, self.sent_cmds())
 
-    def test_delete_requires_confirmation(self):
-        panel, ui, _ = self.panel()
-        self.ready(panel)
-        self.link.replies[144] = {'Cmd': 144, 'Data': {'FileList': [{'Name': '/local/a.ctb', 'LayerHeight': 0.05, 'TotalTicks': 100}]}}
-        panel.load_files()
-        self.assertTrue(self.wait(lambda: panel.file_table.rowCount() == 1))
-        panel.file_table.selectRow(0)
-        with patch.object(ui.QMessageBox, 'question', return_value=ui.QMessageBox.StandardButton.No):
-            panel.delete_files()
-        self.wait(lambda: False, 0.2)
-        self.assertNotIn(152, self.sent_cmds())
-        with patch.object(ui.QMessageBox, 'question', return_value=ui.QMessageBox.StandardButton.Yes):
-            panel.delete_files()
-        self.assertTrue(self.wait(lambda: 152 in self.sent_cmds()))
+    def test_lan_printing_also_blocks(self):
+        c, ui, section = self.section(lan_printing=True)
+        c.start()
+        self.connected(c)
+        section.update_view()
+        self.assertFalse(section.down_button.isEnabled())
+        self.assertTrue(section.light_on_button.isEnabled())
 
-    def test_exposure_change_converts_to_ms_after_confirmation(self):
-        panel, ui, _ = self.panel()
-        self.ready(panel)
-        panel.normal_check.setChecked(True)
-        panel.normal_box.setValue(2.5)
-        with patch.object(ui.QMessageBox, 'question', return_value=ui.QMessageBox.StandardButton.Yes) as asked:
-            panel.apply_exposure()
-        self.assertIn('No print is running', asked.call_args[0][2])
+    def test_exposure_confirms_and_sends_ms(self):
+        printing = dict(IDLE)
+        printing[1] = {'Cmd': 1, 'Data': {'TaskUID': 'abc12345', 'PrintState': 1, 'ExposureTimeNormal': 2500}}
+        c, ui, section = self.section(replies=printing)
+        c.start()
+        self.assertTrue(self.wait(lambda: c.connected and c.printing()))
+        dialog = ui.ExposureDialog(c)
+        dialog.normal_check.setChecked(True)
+        dialog.normal_box.setValue(3.2)
+        with patch.object(ui, 'confirm', return_value=False):
+            dialog.apply()
+        self.app.processEvents()
+        self.assertNotIn(135, self.sent_cmds())
+        with patch.object(ui, 'confirm', return_value=True):
+            dialog.apply()
         self.assertTrue(self.wait(lambda: 135 in self.sent_cmds()))
-        message = [m for m in self.link.sent if m['Cmd'] == 135][0]
-        self.assertEqual(message['Data'], {'NormalExposureTime': 2500.0})
-
-    def test_sign_out_clears_and_shows_form(self):
-        matrix = FakeMatrix()
-        panel, ui, _ = self.panel(matrix)
-        self.ready(panel)
-        with patch.object(ui.QMessageBox, 'question', return_value=ui.QMessageBox.StandardButton.Yes):
-            panel.sign_out()
-        self.assertFalse(matrix.signed_in)
-        self.assertEqual(panel.pages.currentIndex(), 0)
-        self.assertTrue(self.links[0].closed)
-
-    def test_choose_printer(self):
-        import resinlink_cloud_ui as ui
-        ps = [cloud.CloudPrinter(s, s, 'm', 1) for s in ('a', 'b', 'c')]
-        self.assertEqual(ui.choose_printer(ps[:1]), 0)
-        self.assertEqual(ui.choose_printer(ps, 'c'), 2)
-        self.assertEqual(ui.choose_printer(ps, 'gone'), 0)
+        sent = [m for m in self.link.sent if m['Cmd'] == 135][-1]
+        self.assertEqual(sent['Data'], {'NormalExposureTime': 3200})
 
 
-class MainWindowCloudTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from PySide6.QtWidgets import QApplication
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_cloud_page_is_embedded_in_dashboard(self):
+class MainWindowCloudTests(CloudUiBase):
+    def window(self, settings=None, matrix=None, replies=None, offline=True):
         import resinlink
         import resinlink_cloud_ui
-        with tempfile.TemporaryDirectory() as folder:
-            window = resinlink.MainWindow(folder, offline=True)
-            try:
-                self.assertEqual(window.cloud_button.text(), 'Cloud control (ELEGOO)')
-                self.assertIsNone(window.cloud_panel)
-                with patch.object(resinlink_cloud_ui.rtm, 'runtime_problem', return_value=None):
-                    window.open_cloud()
-                panel = window.cloud_panel
-                self.assertIsInstance(panel, resinlink_cloud_ui.CloudPanel)
-                self.assertIs(window.view_stack.currentWidget(), panel)
-                self.assertFalse(panel.isWindow())
-                self.assertIs(panel.window(), window)
-                self.assertEqual(panel.pages.currentIndex(), 0)
-                window.show_lan_view()
-                self.assertIs(window.view_stack.currentWidget(), window.lan_view)
-            finally:
-                if window.cloud_panel:
-                    window.cloud_panel.shutdown()
-                window.transfers.shutdown()
-                window.transfers.worker.join(timeout=2)
-                window.close()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        if settings:
+            (Path(folder.name) / 'settings.json').write_text(json.dumps(settings))
+        with patch.object(resinlink_cloud_ui.rtm, 'runtime_problem', return_value=None), \
+             patch.object(resinlink_cloud_ui.cloud, 'MatrixClient', return_value=matrix or FakeMatrix()):
+            window = resinlink.MainWindow(folder.name, offline=offline)
+        window.cloud.link_factory = self.factory(replies)
+        def close():
+            window.cloud.shutdown()
+            window.transfers.shutdown()
+            window.transfers.worker.join(timeout=2)
+            window.close()
+        self.addCleanup(close)
+        return window, resinlink, resinlink_cloud_ui
 
-    def test_offline_mode_does_not_restore_cloud(self):
-        import resinlink
-        with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / cloud.SESSION_FILE).write_text('{"accessToken": "x"}')
-            window = resinlink.MainWindow(folder, offline=True)
-            try:
-                window.restore_cloud_session()
-                self.assertIsNone(window.cloud_panel)
-            finally:
-                window.transfers.shutdown()
-                window.transfers.worker.join(timeout=2)
-                window.close()
+    def test_single_dashboard_with_cloud_section(self):
+        from PySide6.QtWidgets import QStackedWidget
+        window, rl, ui = self.window()
+        self.assertFalse(hasattr(window, 'view_stack'))
+        self.assertFalse(hasattr(ui, 'CloudPanel'))
+        self.assertIsInstance(window.cloud_section, ui.CloudSection)
+        self.assertIs(window.cloud_section.window(), window)
+        for stack in window.findChildren(QStackedWidget):
+            self.assertNotIn(window.cloud_section, stack.findChildren(ui.CloudSection))
+        self.assertEqual(window.local_mode_button.text(), 'Local')
+        self.assertEqual(window.cloud_mode_button.text(), 'Cloud')
+
+    def test_cloud_button_opens_popup(self):
+        window, rl, ui = self.window(matrix=FakeMatrix(signed_in=False))
+        with patch.object(ui.SignInDialog, 'exec', return_value=0) as signin, patch.object(ui.AccountDialog, 'exec', return_value=0) as account:
+            window.cloud_button.click()
+        signin.assert_called_once()
+        account.assert_not_called()
+        window.cloud.matrix.signed_in = True
+        with patch.object(ui.SignInDialog, 'exec', return_value=0) as signin, patch.object(ui.AccountDialog, 'exec', return_value=0) as account:
+            window.cloud_button.click()
+        account.assert_called_once()
+        signin.assert_not_called()
+
+    def test_cloud_mode_needs_sign_in_and_reverts(self):
+        window, rl, ui = self.window(matrix=FakeMatrix(signed_in=False), offline=False)
+        with patch.object(rl.MainWindow, 'scan'), patch.object(ui.SignInDialog, 'exec', return_value=0) as signin:
+            window.cloud_mode_button.click()
+        signin.assert_called_once()
+        self.assertEqual(window.list_mode, 'local')
+        self.assertTrue(window.local_mode_button.isChecked())
+
+    def test_mode_is_remembered(self):
+        window, rl, ui = self.window()
+        window.set_list_mode('cloud')
+        self.assertEqual(window.settings['printer_list_mode'], 'cloud')
+        saved = json.loads((window.data_dir / 'settings.json').read_text())
+        self.assertEqual(saved['printer_list_mode'], 'cloud')
+        window2, _, _ = self.window({'printer_list_mode': 'cloud'})
+        self.assertEqual(window2.list_mode, 'cloud')
+        self.assertTrue(window2.cloud_mode_button.isChecked())
+
+    def cloud_window(self, replies=None):
+        files = {144: {'Cmd': 144, 'Data': {'FileList': [{'Name': '/local/cube.goo', 'Type': 1, 'TotalTicks': 100, 'LayerHeight': 0.05}]}}}
+        window, rl, ui = self.window({'printer_list_mode': 'cloud'}, replies={**(replies or IDLE), **files})
+        window.cloud.start()
+        self.assertTrue(self.wait(lambda: window.device_list.count() == 1))
+        window.device_list.setCurrentRow(0)
+        self.assertTrue(self.wait(lambda: window.cloud.connected and window.cloud.status.get('z') == 178.85))
+        self.assertTrue(self.wait(lambda: len(window.files) == 1))
+        return window, rl, ui
+
+    def test_cloud_selection_drives_dashboard(self):
+        window, rl, ui = self.cloud_window()
+        self.assertEqual(window.selected, 'cloud:b020a33df5520100')
+        self.assertIsNone(window.current_printer())
+        self.assertIn('ELEGOO cloud', window.device_list.item(0).text())
+        self.assertIn('via ELEGOO cloud', window.printer_subtitle.text())
+        self.assertEqual(window.files[0]['cloud_path'], '/local/cube.goo')
+        self.assertEqual(window.state_label.text(), 'Idle')
+        self.assertIn('ELEGOO cloud', window.connection_label.text())
+        self.assertTrue(window.cloud_section.up_button.isEnabled())
+        self.assertFalse(window.upload_button.isEnabled())
+        self.assertTrue(window.history_button.isEnabled())
+        window.remote_table.selectRow(0)
+        self.app.processEvents()
+        self.assertTrue(window.start_print_button.isEnabled())
+        self.assertTrue(window.delete_button.isEnabled())
+        with patch.object(ui, 'confirm', return_value=False) as asked:
+            window.print_selected_remote()
+            window.delete_selected()
+        self.assertEqual(asked.call_count, 2)
+        self.app.processEvents()
+        self.assertNotIn(128, self.sent_cmds())
+        self.assertNotIn(152, self.sent_cmds())
+        with patch.object(ui, 'confirm', return_value=True):
+            window.print_selected_remote()
+        self.assertTrue(self.wait(lambda: 128 in self.sent_cmds()))
+
+    def test_cloud_stop_print_confirms(self):
+        printing = dict(IDLE)
+        printing[1] = {'Cmd': 1, 'Data': {'TaskUID': 'abc12345', 'PrintState': 1, 'CurrentLayer': 10, 'TotalLayer': 100}}
+        window, rl, ui = self.cloud_window(printing)
+        self.assertTrue(self.wait(lambda: window.stop_button.isEnabled()))
+        self.assertEqual(window.state_label.text(), 'Printing')
+        with patch.object(ui, 'confirm', return_value=False):
+            window.current_print_action('stop')
+        self.app.processEvents()
+        self.assertNotIn(130, self.sent_cmds())
+        window.current_print_action('pause')
+        self.assertTrue(self.wait(lambda: 129 in self.sent_cmds()))
+
+    def test_matched_lan_printer_uses_cloud_section(self):
+        import resinlink_core as core
+        window, rl, ui = self.window()
+        window.cloud.start()
+        self.assertTrue(self.wait(lambda: window.cloud.connected))
+        printer = core.Printer('192.168.1.50', 'b020a33df5520100', 'brand', 'Saturn LAN', 'Saturn 4 Ultra 16K', 'V1.5.9')
+        window.printers[printer.board] = printer
+        window.refresh_printer_list()
+        self.assertIn('☁', window.device_list.item(0).text())
+        window.device_list.setCurrentRow(0)
+        self.assertEqual(window.selected, printer.board)
+        self.assertEqual(window.cloud_serial(), 'b020a33df5520100')
+        self.assertTrue(self.wait(lambda: window.cloud_section.state() == 'connected'))
+        self.assertTrue(window.cloud_section.light_on_button.isEnabled())
+
+    def test_offline_mode_does_not_start_cloud(self):
+        window, rl, ui = self.window()
+        self.app.processEvents()
+        self.assertFalse(window.cloud.started)
+        self.assertEqual(self.opened, [])
 
 
 class KickedLinkTests(unittest.TestCase):
