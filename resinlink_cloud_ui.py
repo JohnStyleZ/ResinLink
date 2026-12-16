@@ -1,20 +1,31 @@
-"""ResinLink window for ELEGOO cloud control (stock firmware, internet required)."""
+"""ELEGOO cloud control page, embedded in the ResinLink main window.
+
+Stock-firmware printers accept motion, light and job commands only through ELEGOO's cloud.
+The page signs in inline (password or e-mailed code), restores the cached session silently,
+refreshes tokens before they expire and keeps the printer connection open in the background.
+"""
 from __future__ import annotations
 
-import os
 import threading
 from datetime import datetime
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QDoubleSpinBox, QFormLayout, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
-    QMessageBox, QProgressBar, QPushButton, QSpinBox, QTabWidget, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget, QHeaderView)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame,
+    QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox, QProgressBar,
+    QPushButton, QSpinBox, QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import resinlink_cloud as cloud
 import resinlink_rtm as rtm
 
 REFRESH_MS = 5000
+TOKEN_CHECK_MS = 30 * 60 * 1000
+PROACTIVE_REFRESH_S = 24 * 3600
+RESTORE_RETRY_MS = 30000
+CODE_COOLDOWN_S = 60
+SETTING_PRINTER = 'cloud_printer'
+INDICATOR = {'connected': ('#8fd7a6', 'Connected'), 'connecting': ('#e8c66a', 'Connecting…'),
+             'offline': ('#f0a49a', 'Offline — retrying'), 'auth': ('#f0a49a', 'Sign-in required'),
+             'kicked': ('#e8c66a', 'Paused — in use elsewhere'), 'idle': ('#7d8a90', 'Not connected')}
 
 
 def _button(text, action, kind=None):
@@ -59,90 +70,157 @@ def _minutes(seconds):
 
 class _Events(QObject):
     done = Signal(str, object, object)
-    link_state = Signal(str)
+    link_state = Signal(object, str, str)
 
 
-class LoginDialog(QDialog):
-    def __init__(self, parent, email=''):
+class CloudPanel(QWidget):
+    """Cloud page for the main window's view stack."""
+
+    def __init__(self, data_dir, parent=None, settings=None, save_settings=None, matrix=None, link_factory=None,
+                 auto_start=True):
         super().__init__(parent)
-        self.setWindowTitle('Sign in to ELEGOO cloud')
-        layout = QVBoxLayout(self)
-        note = _label('Use the ELEGOO account your printer is bound to (the one in the ELEGOO app). '
-                      'ResinLink sends the password only to ELEGOO, encrypted, and does not save it. '
-                      'Session tokens are kept in your ResinLink app-data folder until you sign out.', 'muted')
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        form = QFormLayout()
-        self.email = QLineEdit(email or os.environ.get('ELEGOO_EMAIL', ''))
-        self.password = QLineEdit(os.environ.get('ELEGOO_PASSWORD', ''))
-        self.password.setEchoMode(QLineEdit.EchoMode.Password)
-        form.addRow('E-mail', self.email)
-        form.addRow('Password', self.password)
-        layout.addLayout(form)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        (self.password if self.email.text() else self.email).setFocus()
-
-
-class CloudWindow(QDialog):
-    def __init__(self, data_dir, parent=None, matrix=None, link_factory=None):
-        super().__init__(parent)
-        self.setWindowTitle('ResinLink — ELEGOO cloud control')
-        self.setWindowFlag(Qt.WindowType.Window, True)
-        self.resize(1080, 760)
         self.events = _Events()
         self.events.done.connect(self._finished)
         self.events.link_state.connect(self._link_state)
         self.pending = {}
+        self.settings = settings if settings is not None else {}
+        self.save_settings = save_settings or (lambda: None)
         self.matrix = matrix or cloud.MatrixClient(cloud.SessionStore(data_dir / cloud.SESSION_FILE))
         self.link_factory = link_factory or rtm.open_link
         self.link = None
+        self.link_state = 'idle'
         self.printers = []
         self.printer = None
         self.device, self.job, self.attrs = {}, {}, {}
+        self.status = {}
         self.files = []
         self.history = []
-        self.status = {}
+        self.code_cooldown = 0
+        self.restoring = False
+        self.page_visible = False
         self._build()
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.refresh_status)
-        self._update_account()
-        problem = rtm.runtime_problem()
-        if problem:
-            self.log('Setup needed: ' + problem)
-            self.link_label.setText(problem)
-        elif self.matrix.signed_in:
-            QTimer.singleShot(100, self.load_printers)
+        self.status_timer = QTimer(self)
+        self.status_timer.timeout.connect(self.refresh_status)
+        self.token_timer = QTimer(self)
+        self.token_timer.timeout.connect(self.check_tokens)
+        self.retry_timer = QTimer(self)
+        self.retry_timer.setSingleShot(True)
+        self.retry_timer.timeout.connect(self.start)
+        self.cooldown_timer = QTimer(self)
+        self.cooldown_timer.timeout.connect(self._tick_cooldown)
+        self.problem = rtm.runtime_problem()
+        if self.problem:
+            self.log('Setup needed: ' + self.problem)
+        if auto_start:
+            QTimer.singleShot(0, self.start)
 
     # ------------------------------------------------------------------ layout
     def _build(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 14)
-        banner = _label('Cloud control works through ELEGOO\'s servers: the printer and this PC need internet access, and the '
-                        'printer must be bound to your ELEGOO account. Stock firmware offers no LAN path for these commands.', 'muted')
-        banner.setWordWrap(True)
-        layout.addWidget(banner)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(26, 24, 26, 16)
+        outer.setSpacing(10)
+        heading = QHBoxLayout()
+        titles = QVBoxLayout()
+        titles.addWidget(_label('ELEGOO cloud control', 'heading'))
+        self.subtitle = _label('Stock-firmware control through ELEGOO\'s servers. The printer and this PC need internet access.', 'muted')
+        self.subtitle.setWordWrap(True)
+        titles.addWidget(self.subtitle)
+        heading.addLayout(titles, 1)
+        self.indicator = _label('')
+        self.indicator.setObjectName('metric')
+        heading.addWidget(self.indicator)
+        outer.addLayout(heading)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._sign_in_page())
+        self.pages.addWidget(self._dashboard_page())
+        outer.addWidget(self.pages, 1)
+        self._set_indicator('idle')
+
+    def _sign_in_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 18, 0, 0)
+        box = QFrame()
+        box.setMaximumWidth(520)
+        box.setObjectName('cloudSignIn')
+        box.setStyleSheet('QFrame#cloudSignIn { border:1px solid #303a40; border-radius:6px; }')
+        inner = QVBoxLayout(box)
+        inner.setContentsMargins(20, 16, 20, 16)
+        inner.addWidget(_label('SIGN IN', 'eyebrow'))
+        note = _label('Use the ELEGOO account your printer is bound to (the one in the ELEGOO app). The password is '
+                      'encrypted and sent only to ELEGOO; it is never saved. You stay signed in until you choose Sign out.', 'muted')
+        note.setWordWrap(True)
+        inner.addWidget(note)
+        self.sign_in_tabs = QTabWidget()
+        # Password
+        pw = QWidget()
+        form = QFormLayout(pw)
+        self.pw_email = QLineEdit()
+        self.pw_email.setPlaceholderText('you@example.com')
+        self.pw_password = QLineEdit()
+        self.pw_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.pw_password.returnPressed.connect(self.sign_in_password)
+        form.addRow('E-mail', self.pw_email)
+        form.addRow('Password', self.pw_password)
+        self.pw_button = _button('Sign in', self.sign_in_password, 'primary')
+        form.addRow('', self.pw_button)
+        self.sign_in_tabs.addTab(pw, 'Password')
+        # E-mail code
+        code = QWidget()
+        cform = QFormLayout(code)
+        email_row = QHBoxLayout()
+        self.code_email = QLineEdit()
+        self.code_email.setPlaceholderText('you@example.com')
+        email_row.addWidget(self.code_email, 1)
+        self.send_code_button = _button('Send code', self.send_code)
+        email_row.addWidget(self.send_code_button)
+        cform.addRow('E-mail', email_row)
+        self.code_value = QLineEdit()
+        self.code_value.setPlaceholderText('Code from the e-mail')
+        self.code_value.setMaxLength(8)
+        self.code_value.returnPressed.connect(self.sign_in_code)
+        cform.addRow('Code', self.code_value)
+        self.code_button = _button('Sign in', self.sign_in_code, 'primary')
+        cform.addRow('', self.code_button)
+        self.sign_in_tabs.addTab(code, 'Email code')
+        inner.addWidget(self.sign_in_tabs)
+        self.sign_in_message = _label('')
+        self.sign_in_message.setWordWrap(True)
+        self.sign_in_message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        inner.addWidget(self.sign_in_message)
+        layout.addWidget(box)
+        layout.addStretch()
+        import os
+        for field in (self.pw_email, self.code_email):
+            field.setText(self.matrix.email or os.environ.get('ELEGOO_EMAIL', ''))
+        self.pw_password.setText(os.environ.get('ELEGOO_PASSWORD', ''))
+        return page
+
+    def _dashboard_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 6, 0, 0)
         top = QHBoxLayout()
-        self.account_label = _label('Not signed in')
+        self.account_label = _label('', 'muted')
         top.addWidget(self.account_label)
-        self.sign_in_button = _button('Sign in…', self.sign_in, 'primary')
-        self.sign_out_button = _button('Sign out', self.sign_out)
-        top.addWidget(self.sign_in_button)
-        top.addWidget(self.sign_out_button)
-        top.addSpacing(20)
-        top.addWidget(_label('Printer'))
+        top.addSpacing(16)
+        self.printer_label = _label('Printer')
+        top.addWidget(self.printer_label)
         self.printer_combo = QComboBox()
         self.printer_combo.setMinimumWidth(240)
+        self.printer_combo.currentIndexChanged.connect(self._printer_chosen)
         top.addWidget(self.printer_combo)
-        self.connect_button = _button('Connect', self.connect_printer, 'primary')
-        top.addWidget(self.connect_button)
+        self.printer_name = _label('')
+        top.addWidget(self.printer_name)
         top.addStretch()
+        self.link_detail = _label('', 'muted')
+        top.addWidget(self.link_detail)
+        self.reconnect_button = _button('Reconnect', self.reconnect)
+        self.reconnect_button.setToolTip('Drop the cloud connection and connect again.')
+        top.addWidget(self.reconnect_button)
+        self.sign_out_button = _button('Sign out', self.sign_out)
+        top.addWidget(self.sign_out_button)
         layout.addLayout(top)
-        self.link_label = _label('Not connected', 'muted')
-        self.link_label.setWordWrap(True)
-        layout.addWidget(self.link_label)
 
         body = QHBoxLayout()
         status = QWidget()
@@ -165,18 +243,11 @@ class CloudWindow(QDialog):
         self.progress.setTextVisible(False)
         self.progress.setFixedHeight(7)
         grid.addWidget(self.progress, len(rows) + 1, 0, 1, 2)
-        refresh_row = QHBoxLayout()
-        self.auto_refresh = QCheckBox('Auto-refresh')
-        self.auto_refresh.setChecked(True)
-        self.auto_refresh.toggled.connect(self._auto_refresh_changed)
-        refresh_row.addWidget(self.auto_refresh)
-        self.refresh_button = _button('Refresh', self.refresh_status)
-        refresh_row.addWidget(self.refresh_button)
-        grid.addLayout(refresh_row, len(rows) + 2, 0, 1, 2)
+        self.refresh_button = _button('Refresh', lambda: self.refresh_status(include_attributes=True))
+        grid.addWidget(self.refresh_button, len(rows) + 2, 0, 1, 2)
         grid.setRowStretch(len(rows) + 3, 1)
         status.setFixedWidth(330)
         body.addWidget(status)
-
         self.tabs = QTabWidget()
         self.tabs.addTab(self._control_tab(), 'Control')
         self.tabs.addTab(self._exposure_tab(), 'Live exposure')
@@ -190,8 +261,10 @@ class CloudWindow(QDialog):
         layout.addWidget(self.log_list)
         self.connected_widgets = [self.refresh_button, *self.control_buttons, self.apply_exposure_button,
                                   self.load_files_button, self.load_history_button]
-        self._set_connected(False)
+        self._set_ready(False)
+        return page
 
+    # ------------------------------------------------------------------ tabs
     def _control_tab(self):
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -346,15 +419,17 @@ class CloudWindow(QDialog):
         return page
 
     # ------------------------------------------------------------------ plumbing
+
+    # ------------------------------------------------------------------ plumbing
     def log(self, text):
         self.log_list.insertItem(0, datetime.now().strftime('%H:%M:%S  ') + text)
         while self.log_list.count() > 200:
             self.log_list.takeItem(self.log_list.count() - 1)
 
-    def run(self, key, work, callback, quiet=False):
+    def run(self, key, work, callback, quiet=False, on_error=None):
         if key in self.pending:
             return False
-        self.pending[key] = (callback, quiet)
+        self.pending[key] = (callback, quiet, on_error)
         def worker():
             try:
                 self.events.done.emit(key, work(), None)
@@ -364,13 +439,16 @@ class CloudWindow(QDialog):
         return True
 
     def _finished(self, key, value, error):
-        callback, quiet = self.pending.pop(key, (None, False))
+        callback, quiet, on_error = self.pending.pop(key, (None, False, None))
         if error is not None:
             message = str(error) or type(error).__name__
+            if on_error:
+                on_error(error)
+                return
             self.log(message)
-            if isinstance(error, cloud.CloudAuthError):
-                self._update_account()
-                self._disconnect()
+            if isinstance(error, cloud.CloudAuthError) and not self.matrix.signed_in:
+                self.show_sign_in('Your ELEGOO sign-in ended: ' + message)
+                return
             if not quiet:
                 QMessageBox.warning(self, 'Cloud control', message)
             return
@@ -380,22 +458,39 @@ class CloudWindow(QDialog):
             except Exception as failure:
                 self.log('Display error: ' + str(failure))
 
-    def _link_state(self, text):
-        self.link_label.setText(text)
-        self.log(text)
+    def _set_indicator(self, state, detail=''):
+        colour, text = INDICATOR.get(state, INDICATOR['idle'])
+        self.indicator.setText(f'<span style="color:{colour}">●</span> {text}')
+        self.indicator.setToolTip(detail or text)
+        if hasattr(self, 'link_detail'):
+            self.link_detail.setText(detail if state != 'connected' else '')
 
-    def _set_connected(self, connected):
+    def _link_state(self, link, state, text):
+        if link is not self.link:
+            return
+        self.link_state = state
+        self._set_indicator(state, text)
+        self.log(text)
+        self._set_ready(state == 'connected')
+        if state == 'connected':
+            self.refresh_status(include_attributes=not self.attrs)
+        elif state == 'auth':
+            self.start()
+
+    def _set_ready(self, ready):
         for widget in self.connected_widgets:
-            widget.setEnabled(connected)
+            widget.setEnabled(ready)
+        self.stop_motion_button.setEnabled(self.link is not None)
+        if ready and self.status:
+            self._apply_print_state(self.status)
         self._update_file_buttons()
-        self.connect_button.setText('Disconnect' if connected else 'Connect')
 
     def _model(self):
         return self.printer.model if self.printer else cloud.DEFAULT_MACHINE_TYPE
 
     def send(self, key, message, after=None, quiet=False):
         if not self.link:
-            QMessageBox.information(self, 'Cloud control', 'Connect to a printer first.')
+            QMessageBox.information(self, 'Cloud control', 'The printer is not connected yet. Wait for the green indicator.')
             return
         cmd = message['Cmd']
         if cmd not in cloud.READ_ONLY:
@@ -409,97 +504,229 @@ class CloudWindow(QDialog):
                 after(reply)
         self.run(key, lambda: link.request(message), done, quiet)
 
-    # ------------------------------------------------------------------ account
-    def _update_account(self):
-        signed = self.matrix.signed_in
-        self.account_label.setText('Signed in as ' + (self.matrix.email or 'ELEGOO account') if signed else 'Not signed in')
-        self.sign_in_button.setVisible(not signed)
-        self.sign_out_button.setVisible(signed)
-        self.connect_button.setEnabled(signed and self.printer_combo.count() > 0)
+    # ------------------------------------------------------------------ visibility
+    def set_page_visible(self, visible):
+        self.page_visible = visible
+        if visible and self.link_state == 'connected':
+            self.refresh_status()
+            self.status_timer.start(REFRESH_MS)
+        elif not visible:
+            self.status_timer.stop()
 
-    def sign_in(self):
-        problem = rtm.runtime_problem()
-        if problem:
-            QMessageBox.information(self, 'Setup needed', problem)
+    # ------------------------------------------------------------------ session
+    def start(self):
+        """Restore the cached session silently, or show the sign-in form."""
+        if self.problem:
+            self.show_sign_in(self.problem)
             return
-        dialog = LoginDialog(self, self.matrix.email)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if not self.matrix.signed_in:
+            self.show_sign_in()
             return
-        email, password = dialog.email.text().strip(), dialog.password.text()
-        dialog.password.clear()
-        self.log('Signing in…')
+        if self.restoring:
+            return
+        self.restoring = True
+        self.pages.setCurrentIndex(1)
+        self._update_account()
+        self._set_indicator('connecting', 'Restoring your ELEGOO session…')
         def done(_):
-            self.log('Signed in')
-            self._update_account()
-            self.load_printers()
-        self.run('login', lambda: self.matrix.login(email, password), done)
+            self.restoring = False
+            self.log('Session restored (no password needed)')
+            self._signed_in()
+        def failed(error):
+            self.restoring = False
+            if isinstance(error, cloud.CloudAuthError):
+                self.log(str(error))
+                self.show_sign_in('Your saved ELEGOO session ended (it expired, or the account signed in somewhere else). Please sign in again.')
+            else:
+                self._set_indicator('offline', 'ELEGOO cloud unreachable; retrying in 30 s')
+                self.log(str(error))
+                self.retry_timer.start(RESTORE_RETRY_MS)
+        self.run('restore', self.matrix.restore, done, on_error=failed)
+
+    def _signed_in(self):
+        self.pages.setCurrentIndex(1)
+        self.sign_in_message.setText('')
+        self.pw_password.clear()
+        self.code_value.clear()
+        self._update_account()
+        self.token_timer.start(TOKEN_CHECK_MS)
+        self.load_printers()
+
+    def check_tokens(self):
+        """Proactive refresh while running: renew the access token a day before it expires."""
+        if not self.matrix.signed_in:
+            return
+        def done(refreshed):
+            if refreshed:
+                self.log('ELEGOO session renewed')
+        def failed(error):
+            if isinstance(error, cloud.CloudAuthError):
+                self.show_sign_in('Your ELEGOO session could not be renewed. Please sign in again.')
+            else:
+                self.log('Token renewal postponed: ' + str(error))
+        self.run('token', lambda: self.matrix.ensure_token(PROACTIVE_REFRESH_S), done, on_error=failed)
+
+    def show_sign_in(self, message=''):
+        self._close_link()
+        self.token_timer.stop()
+        self.pages.setCurrentIndex(0)
+        self._set_indicator('auth' if self.matrix.signed_in or message else 'idle', message)
+        self._set_sign_in_message(message, error=bool(message))
+
+    def _set_sign_in_message(self, text, error=False):
+        colour = '#f0b4ac' if error else '#97a4aa'
+        self.sign_in_message.setStyleSheet(f'color:{colour}')
+        self.sign_in_message.setText(text)
+
+    def _update_account(self):
+        self.account_label.setText('Signed in as ' + (self.matrix.email or 'ELEGOO account'))
+
+    def _sign_in_failed(self, error):
+        self._set_sign_in_message(str(error) or type(error).__name__, error=True)
+        self.pw_button.setEnabled(True)
+        self.code_button.setEnabled(True)
+
+    def sign_in_password(self):
+        email, password = self.pw_email.text().strip(), self.pw_password.text()
+        if not email or not password:
+            self._set_sign_in_message('Enter your e-mail and password.', error=True)
+            return
+        self.pw_button.setEnabled(False)
+        self._set_sign_in_message('Signing in…')
+        def done(_):
+            self.pw_button.setEnabled(True)
+            self.log('Signed in with password')
+            self._signed_in()
+        self.run('login', lambda: self.matrix.login(email, password), done, on_error=self._sign_in_failed)
+
+    def send_code(self):
+        email = self.code_email.text().strip()
+        try:
+            cloud.check_email(email)
+        except ValueError as error:
+            self._set_sign_in_message(str(error), error=True)
+            return
+        self.send_code_button.setEnabled(False)
+        self._set_sign_in_message('Asking ELEGOO to e-mail a code…')
+        def done(_):
+            self._set_sign_in_message(f'Code sent to {email}. Check your inbox (and spam), then enter it above.')
+            self.code_cooldown = CODE_COOLDOWN_S
+            self._tick_cooldown()
+            self.cooldown_timer.start(1000)
+            self.code_value.setFocus()
+        def failed(error):
+            self.send_code_button.setEnabled(True)
+            self._set_sign_in_message('Could not send the code: ' + (str(error) or type(error).__name__), error=True)
+        self.run('send-code', lambda: self.matrix.send_email_code(email), done, on_error=failed)
+
+    def _tick_cooldown(self):
+        if self.code_cooldown <= 0:
+            self.cooldown_timer.stop()
+            self.send_code_button.setText('Send code')
+            self.send_code_button.setEnabled(True)
+            return
+        self.send_code_button.setEnabled(False)
+        self.send_code_button.setText(f'Resend in {self.code_cooldown}s')
+        self.code_cooldown -= 1
+
+    def sign_in_code(self):
+        email, code = self.code_email.text().strip(), self.code_value.text().strip()
+        self.code_button.setEnabled(False)
+        self._set_sign_in_message('Signing in…')
+        def done(_):
+            self.code_button.setEnabled(True)
+            self.log('Signed in with e-mail code')
+            self._signed_in()
+        self.run('login', lambda: self.matrix.login_with_code(email, code), done, on_error=self._sign_in_failed)
 
     def sign_out(self):
-        self._disconnect()
+        if not self.confirm('Sign out', 'Sign out of ELEGOO cloud? Cloud control stops until you sign in again.'):
+            return
+        self._close_link()
         self.matrix.logout()
         self.printers = []
+        self.printer_combo.blockSignals(True)
         self.printer_combo.clear()
-        self._update_account()
+        self.printer_combo.blockSignals(False)
         self.log('Signed out; cached session removed')
+        self.show_sign_in()
 
+    # ------------------------------------------------------------------ printers and connection
     def load_printers(self):
         def done(printers):
             self.printers = printers
+            self.printer_combo.blockSignals(True)
             self.printer_combo.clear()
             for p in printers:
                 self.printer_combo.addItem(f'{p.name} · {p.model}', p.serial)
-            self._update_account()
+            self.printer_combo.blockSignals(False)
+            multiple = len(printers) > 1
+            self.printer_combo.setVisible(multiple)
+            self.printer_label.setVisible(multiple)
+            if not printers:
+                self._set_indicator('idle', 'No printer is bound to this ELEGOO account')
+                self.log('No printer is bound to this account. Bind it in the ELEGOO app first.')
+                return
             self.log(f'{len(printers)} printer(s) bound to this account')
-            if len(printers) == 1 and not self.link:
-                self.connect_printer()
-        self.run('printers', self.matrix.printers, done)
+            index = choose_printer(printers, self.settings.get(SETTING_PRINTER))
+            self.printer_combo.blockSignals(True)
+            self.printer_combo.setCurrentIndex(index)
+            self.printer_combo.blockSignals(False)
+            self._connect(printers[index])
+        def failed(error):
+            if isinstance(error, cloud.CloudAuthError) and not self.matrix.signed_in:
+                self.show_sign_in('Your ELEGOO session expired. Please sign in again.')
+            else:
+                self._set_indicator('offline', 'Could not list printers; retrying in 30 s')
+                self.log(str(error))
+                QTimer.singleShot(RESTORE_RETRY_MS, lambda: self.matrix.signed_in and self.load_printers())
+        self.run('printers', self.matrix.printers, done, on_error=failed)
 
-    # ------------------------------------------------------------------ connection
-    def connect_printer(self):
+    def _printer_chosen(self, index):
+        if 0 <= index < len(self.printers) and self.printers[index] is not self.printer:
+            self._connect(self.printers[index])
+
+    def _connect(self, printer):
+        """Open the background connection; no user action needed. CloudLink reconnects by itself."""
+        self._close_link()
+        self.printer = printer
+        self.printer_name.setText('' if len(self.printers) > 1 else f'{printer.name} · {printer.model}')
+        if self.settings.get(SETTING_PRINTER) != printer.serial:
+            self.settings[SETTING_PRINTER] = printer.serial
+            self.save_settings()
+        self.device, self.job, self.attrs, self.status = {}, {}, {}, {}
+        holder = {}
+        def on_state(state, text):
+            self.events.link_state.emit(holder.get('link'), state, text)
+        link = self.link_factory(self.matrix, printer, on_state=on_state)
+        holder['link'] = link
+        self.link = link
+        self.link_state = getattr(link, 'state', 'connecting')
+        self._set_indicator('connecting', f'Connecting to {printer.name}…')
+        if self.link_state == 'connected':
+            self._link_state(link, 'connected', 'Connected through ELEGOO cloud')
+        if self.page_visible:
+            self.status_timer.start(REFRESH_MS)
+
+    def reconnect(self):
         if self.link:
-            self._disconnect()
-            return
-        index = self.printer_combo.currentIndex()
-        if index < 0 or index >= len(self.printers):
-            return
-        self.printer = self.printers[index]
-        self.connect_button.setEnabled(False)
-        printer = self.printer
-        def opened(link):
-            self.link = link
-            self.connect_button.setEnabled(True)
-            self._set_connected(True)
-            self.refresh_status(include_attributes=True)
-            self._auto_refresh_changed(self.auto_refresh.isChecked())
-        def work():
-            link = self.link_factory(self.matrix, printer, on_state=self.events.link_state.emit)
-            try:
-                link.request(cloud.query(cloud.STATUS, printer.model))
-            except Exception:
-                link.close()
-                raise
-            return link
-        if not self.run('connect', work, opened):
-            self.connect_button.setEnabled(True)
+            self.log('Reconnecting…')
+            self._set_indicator('connecting', 'Reconnecting…')
+            self.link.reconnect()
+        elif self.matrix.signed_in:
+            self.start()
 
-    def _disconnect(self):
-        self.timer.stop()
+    def _close_link(self):
+        self.status_timer.stop()
         link, self.link = self.link, None
+        self.link_state = 'idle'
         if link:
             threading.Thread(target=link.close, daemon=True).start()
-            self.log('Disconnected')
-        self.link_label.setText('Not connected')
-        self._set_connected(False)
-        self.connect_button.setEnabled(self.matrix.signed_in and self.printer_combo.count() > 0)
-
-    def _auto_refresh_changed(self, enabled):
-        if enabled and self.link:
-            self.timer.start(REFRESH_MS)
-        else:
-            self.timer.stop()
+        if hasattr(self, 'connected_widgets'):
+            self._set_ready(False)
 
     def refresh_status(self, include_attributes=False):
-        if not self.link:
+        if not self.link or self.link_state != 'connected':
             return
         link, model = self.link, self._model()
         want_attrs = include_attributes or not self.attrs
@@ -509,7 +736,10 @@ class CloudWindow(QDialog):
             if want_attrs:
                 result['attrs'] = link.request(cloud.query(cloud.ATTRIBUTES, model))['Data']
             return result
-        self.run('status', work, self._show_status, quiet=True)
+        def done(values):
+            if link is self.link:
+                self._show_status(values)
+        self.run('status', work, done, quiet=True)
 
     def _show_status(self, values):
         self.device, self.job = values['device'], values['job']
@@ -533,11 +763,14 @@ class CloudWindow(QDialog):
         self.current_exposure.setText(
             f"Current job: normal {s['normal_exposure_s']:.3f} s · bottom {s['bottom_exposure_s']:.3f} s · {s['bottom_layers']} bottom layers"
             if s['printing'] else 'Current job: no print running')
+        self._apply_print_state(s)
+
+    def _apply_print_state(self, s):
+        ready = self.link is not None and self.link_state == 'connected'
         for b in (self.up_button, self.down_button, self.home_button):
-            b.setEnabled(bool(self.link) and not s['printing'])
-        self.pause_button.setEnabled(bool(self.link) and s['printing'])
-        self.resume_button.setEnabled(bool(self.link) and s['printing'])
-        self.stop_print_button.setEnabled(bool(self.link) and s['printing'])
+            b.setEnabled(ready and not s['printing'])
+        for b in (self.pause_button, self.resume_button, self.stop_print_button):
+            b.setEnabled(ready and s['printing'])
 
     # ------------------------------------------------------------------ control
     def _printing(self):
@@ -760,6 +993,19 @@ class CloudWindow(QDialog):
         self.send('history-detail', message, done, quiet=True)
 
     # ------------------------------------------------------------------ lifecycle
-    def closeEvent(self, event):
-        self._disconnect()
-        super().closeEvent(event)
+
+    # ------------------------------------------------------------------ lifecycle
+    def shutdown(self):
+        for timer in (self.status_timer, self.token_timer, self.retry_timer, self.cooldown_timer):
+            timer.stop()
+        link, self.link = self.link, None
+        if link:
+            link.close()
+
+
+def choose_printer(printers, last_serial=None):
+    """Index of the printer to auto-connect: the only one, else the last used, else the first."""
+    for index, printer in enumerate(printers):
+        if last_serial and printer.serial == last_serial:
+            return index
+    return 0

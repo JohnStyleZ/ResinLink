@@ -69,11 +69,23 @@ SECRET_KEYS = ('token', 'secret', 'password', 'aeskey', 'aesiv', 'license')
 
 
 class CloudError(Exception):
-    """A cloud request failed with a readable message."""
+    """A cloud request failed with a readable message (server code/message kept when known)."""
+
+    def __init__(self, message='', code=None, server_message=''):
+        super().__init__(message)
+        self.code = code
+        self.server_message = server_message
+
+
+class CloudNetworkError(CloudError):
+    """ELEGOO could not be reached. The session is kept; retry later."""
 
 
 class CloudAuthError(CloudError):
     """Tokens are missing or rejected; the user needs to sign in."""
+
+
+AUTH_ERROR_CODES = (401, 10401, 'A0230', 'A0231')
 
 
 class CommandUncertain(CloudError):
@@ -203,7 +215,18 @@ class RtmCredentials:
 
 
 class MatrixClient:
-    """ELEGOO Matrix HTTPS API: login, token refresh, devices and RTM tokens."""
+    """ELEGOO Matrix HTTPS API: login (password or e-mail code), token refresh, devices and RTM tokens.
+
+    The session (tokens only, never the password) is restored from the SessionStore on start.
+    Access tokens last about 7 days and refresh tokens about 30; ensure_token() refreshes ahead
+    of expiry. Network failures never sign the user out; only a rejected refresh does.
+    """
+
+    ACCOUNT_PATH = '/api/v1/account-center-server/account-info/account'
+    SEND_EMAIL_CODE_PATH = '/api/v1/account-center-server/verify-code/email'
+    EMAIL_CODE_LOGIN_PATH = '/api/v1/account-center-server/account-auth/login_with_check/email/code'
+    REFRESH_PATH = '/api/v1/account-center-server/account-auth/token/refresh'
+    LOGIN_USE_TYPE = 2  # Matrix app: 2 = login, 3 = reset password, 4 = verify e-mail
 
     def __init__(self, store: SessionStore, http=None, base=MATRIX_BASE, clock=time.time):
         self.store = store
@@ -213,29 +236,33 @@ class MatrixClient:
             import requests
             http = requests.Session()
         self.http = http
+        self.lock = threading.RLock()
         self.session = store.load()
 
     # -- low level
     def request(self, method, path, payload=None, auth=True):
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': USER_AGENT}
         if auth:
-            if not self.session:
+            session = self.session
+            if not session:
                 raise CloudAuthError('Sign in to your ELEGOO account.')
-            headers['Authorization'] = 'Bearer ' + self.session['accessToken']
+            headers['Authorization'] = 'Bearer ' + session['accessToken']
         try:
             response = self.http.request(method, self.base + path, json=payload, headers=headers, timeout=20)
         except Exception as error:
-            raise CloudError('Cannot reach the ELEGOO cloud: ' + type(error).__name__) from None
+            raise CloudNetworkError('Cannot reach the ELEGOO cloud: ' + type(error).__name__) from None
         try:
             body = response.json()
         except ValueError:
+            if response.status_code >= 500:
+                raise CloudNetworkError(f'ELEGOO cloud returned HTTP {response.status_code}.') from None
             raise CloudError(f'ELEGOO cloud returned HTTP {response.status_code} without JSON.') from None
         code = body.get('code') if isinstance(body, dict) else None
-        if response.status_code == 401 or code in (401, 10401, 'A0230', 'A0231'):
-            raise CloudAuthError('Your ELEGOO sign-in expired. Sign in again.')
+        message = (body.get('msg') or '') if isinstance(body, dict) else ''
+        if response.status_code == 401 or code in AUTH_ERROR_CODES:
+            raise CloudAuthError(f'ELEGOO sign-in rejected ({code}: {message or "unauthorized"}).', code, message)
         if code != 0:
-            message = body.get('msg') if isinstance(body, dict) else ''
-            raise CloudError(f'ELEGOO cloud error {code}: {message or "request rejected"}')
+            raise CloudError(f'ELEGOO cloud error {code}: {message or "request rejected"}', code, message)
         return body.get('data')
 
     @property
@@ -247,16 +274,22 @@ class MatrixClient:
         return (self.session or {}).get('email', '')
 
     def _store_tokens(self, data, email=None):
+        if isinstance(data, dict) and isinstance(data.get('loginRespVO'), dict):
+            data = data['loginRespVO']
         if not isinstance(data, dict) or not (data.get('token') or data.get('accessToken')):
             raise CloudError('ELEGOO cloud did not return a session token.')
         previous = self.session or {}
+        now = self.clock()
+        access_ms = float(data.get('accessTokenExpireTime') or 0)
+        refresh_ms = float(data.get('refreshTokenExpireTime') or 0)
         self.session = {
             'email': email or previous.get('email', ''),
             'accessToken': data.get('token') or data.get('accessToken'),
             'refreshToken': data.get('refreshToken') or previous.get('refreshToken', ''),
-            'accessExpires': float(data.get('accessTokenExpireTime') or 0) / 1000,
-            'refreshExpires': float(data.get('refreshTokenExpireTime') or previous.get('refreshExpires', 0) * 1000) / 1000,
+            'accessExpires': access_ms / 1000 if access_ms else now + 7 * 86400,
+            'refreshExpires': refresh_ms / 1000 if refresh_ms else previous.get('refreshExpires', now + 30 * 86400),
             'accountId': data.get('accountId') or previous.get('accountId', ''),
+            'savedAt': now,
         }
         self.store.save(self.session)
 
@@ -270,34 +303,89 @@ class MatrixClient:
         payload = build_login_payload(email, password, public_key, key, iv)
         try:
             data = self.request('POST', '/api/v1/account-center-server/account-auth/login/email/password', payload, auth=False)
-        except CloudAuthError:
-            raise CloudAuthError('ELEGOO rejected the e-mail or password.') from None
+        except CloudAuthError as error:
+            raise CloudAuthError('ELEGOO rejected the e-mail or password' + (f': {error.server_message}' if error.server_message else '.'),
+                                 error.code, error.server_message) from None
         if isinstance(data, str):
             data = json.loads(aes_decrypt(data, key, iv))
-        self._store_tokens(data, email.strip())
+        with self.lock:
+            self._store_tokens(data, email.strip())
+        return self.session
+
+    def send_email_code(self, email):
+        """Ask ELEGOO to e-mail a one-time sign-in code (Matrix: verify-code/email, useType 2)."""
+        email = check_email(email)
+        self.request('POST', self.SEND_EMAIL_CODE_PATH, {'email': email, 'useType': self.LOGIN_USE_TYPE}, auth=False)
+        return True
+
+    def login_with_code(self, email, code):
+        """Sign in with the e-mailed code (Matrix: login_with_check/email/code)."""
+        email = check_email(email)
+        code = str(code or '').strip()
+        if not re.fullmatch(r'[0-9A-Za-z]{4,8}', code):
+            raise ValueError('Enter the verification code from the e-mail.')
+        try:
+            data = self.request('POST', self.EMAIL_CODE_LOGIN_PATH, {'clientId': CLIENT_ID, 'email': email, 'code': code}, auth=False)
+        except CloudAuthError as error:
+            raise CloudAuthError('ELEGOO rejected the code' + (f': {error.server_message}' if error.server_message else '.'),
+                                 error.code, error.server_message) from None
+        with self.lock:
+            self._store_tokens(data, email)
         return self.session
 
     def refresh(self):
-        if not self.session or not self.session.get('refreshToken'):
-            raise CloudAuthError('Sign in to your ELEGOO account.')
-        data = self.request('POST', '/api/v1/account-center-server/account-auth/token/refresh',
-                            {'refreshToken': self.session['refreshToken'], 'clientId': CLIENT_ID})
-        self._store_tokens(data)
+        with self.lock:
+            session = self.session
+            if not session or not session.get('refreshToken'):
+                raise CloudAuthError('Sign in to your ELEGOO account.')
+            if session.get('refreshExpires') and session['refreshExpires'] <= self.clock():
+                self._forget()
+                raise CloudAuthError('Your ELEGOO sign-in expired (30 days). Sign in again.')
+            try:
+                data = self.request('POST', self.REFRESH_PATH, {'refreshToken': session['refreshToken'], 'clientId': CLIENT_ID})
+            except CloudNetworkError:
+                raise
+            except CloudError:
+                self._forget()
+                raise CloudAuthError('Your ELEGOO sign-in expired. Sign in again.') from None
+            self._store_tokens(data)
 
-    def ensure_token(self):
+    def ensure_token(self, margin=600):
+        """Refresh when the access token expires within margin seconds. Network errors keep the session."""
+        with self.lock:
+            if not self.session:
+                raise CloudAuthError('Sign in to your ELEGOO account.')
+            if self.session.get('accessExpires', 0) - self.clock() > margin:
+                return False
+            self.refresh()
+            return True
+
+    def restore(self):
+        """Validate the cached session without a password: refresh if needed, then read the account.
+
+        Returns True when signed in. Raises CloudAuthError (session cleared) only when ELEGOO rejects it,
+        CloudNetworkError when offline (session kept for a later retry)."""
         if not self.session:
             raise CloudAuthError('Sign in to your ELEGOO account.')
-        if self.session.get('accessExpires', 0) - self.clock() > 600:
-            return
+        self.ensure_token()
         try:
+            account = self.request('GET', self.ACCOUNT_PATH) or {}
+        except CloudAuthError:
             self.refresh()
-        except CloudError:
-            self.logout()
-            raise CloudAuthError('Your ELEGOO sign-in expired. Sign in again.') from None
+            account = self.request('GET', self.ACCOUNT_PATH) or {}
+        if isinstance(account, dict) and account.get('email') and not self.session.get('email'):
+            with self.lock:
+                self.session['email'] = account['email']
+                self.store.save(self.session)
+        return True
 
-    def logout(self):
+    def _forget(self):
         self.session = None
         self.store.clear()
+
+    def logout(self):
+        with self.lock:
+            self._forget()
 
     def call(self, method, path, payload=None):
         self.ensure_token()
@@ -322,6 +410,13 @@ class MatrixClient:
         return RtmCredentials(uid=str(token['rtmUserId']), token=token['rtmToken'],
                               expires=float(token.get('rtmExpiresIn') or self.clock() + 3600),
                               user_id=int(token['userId']))
+
+
+def check_email(email):
+    email = str(email or '').strip()
+    if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', email):
+        raise ValueError('Enter the e-mail address of your ELEGOO account.')
+    return email
 
 
 def parse_printers(rows):
@@ -569,7 +664,8 @@ class CloudLink:
     """
 
     def __init__(self, transport_factory, credentials, device_uid, on_message=None, on_state=None,
-                 clock=time.monotonic, wall_clock=time.time, poll_interval=0.12):
+                 clock=time.monotonic, wall_clock=time.time, poll_interval=0.12, keep_open=False,
+                 retry_delays=(2, 5, 10, 20, 30)):
         self.transport_factory = transport_factory
         self.credentials = credentials
         self.device_uid = device_uid
@@ -584,6 +680,14 @@ class CloudLink:
         self.expires = 0.0
         self.running = True
         self.sent_count = 0
+        self.keep_open = keep_open
+        self.retry_delays = tuple(retry_delays)
+        self.failures = 0
+        self.next_attempt = 0.0
+        self.auth_failed = False
+        self.paused = False
+        self.force_reconnect = threading.Event()
+        self.state = 'connecting' if keep_open else 'idle'
         self.worker = threading.Thread(target=self._loop, daemon=True, name='resinlink-cloud-rtm')
         self.worker.start()
 
@@ -600,16 +704,23 @@ class CloudLink:
             raise waiter.error
         return waiter.reply
 
+    def reconnect(self):
+        """Drop the current session and connect again now (manual retry)."""
+        self.auth_failed = False
+        self.force_reconnect.set()
+        self.jobs.put(('__wake__',))
+
     def close(self):
         self.running = False
         self.jobs.put(None)
         self.worker.join(timeout=10)
 
     # -- worker side
-    def _state(self, text):
+    def _state(self, state, text):
+        self.state = state
         if self.on_state:
             try:
-                self.on_state(text)
+                self.on_state(state, text)
             except Exception:
                 pass
 
@@ -619,20 +730,23 @@ class CloudLink:
         self._drop()
         last = None
         for attempt in range(1, 4):
-            self._state('Connecting to ELEGOO cloud…' if attempt == 1 else f'Reconnecting (attempt {attempt})…')
+            self._state('connecting', 'Connecting to ELEGOO cloud…' if attempt == 1 else f'Reconnecting (attempt {attempt})…')
             try:
                 creds = self.credentials()
                 self.transport = self.transport_factory(creds)
                 self.expires = float(getattr(creds, 'expires', self.wall_clock() + 3600))
-                self._state('Connected through ELEGOO cloud')
+                self.failures = 0
+                self.auth_failed = False
+                self._state('connected', 'Connected through ELEGOO cloud')
                 return
             except CloudAuthError:
-                self._state('Sign-in required')
+                self.auth_failed = True
+                self._state('auth', 'Sign-in required')
                 raise
             except Exception as error:
                 last = error
                 self._drop()
-        self._state('Cloud connection failed')
+        self._state('offline', 'Cloud connection failed; retrying automatically')
         raise CloudError('Could not connect to the ELEGOO cloud: ' + str(last))
 
     def _drop(self):
@@ -656,7 +770,7 @@ class CloudLink:
                                 CommandUncertain('Connection dropped after sending; check printer status before retrying.'))
                 waiter.event.set()
             self.waiters.clear()
-            self._state('Cloud connection lost')
+            self._state('offline', 'Cloud connection lost; reconnecting')
             return
         for item in incoming:
             text = item.get('message') if isinstance(item, dict) else item
@@ -718,6 +832,40 @@ class CloudLink:
             self.waiters.append(waiter)
             return
 
+    def _maintain(self):
+        """Keep the session open in the background (keep_open), with backoff; renew before RTM token expiry."""
+        forced = self.force_reconnect.is_set()
+        if forced:
+            self.force_reconnect.clear()
+            self._drop()
+            self.failures = 0
+            self.next_attempt = 0.0
+        if not (self.keep_open or forced) or self.auth_failed or self.waiters:
+            return
+        if self.transport is not None and getattr(self.transport, 'kicked', False):
+            # Same RTM user signed in elsewhere: reconnecting would kick the other client back and forth.
+            self._drop()
+            self.paused = True
+            self._state('kicked', 'Cloud connection taken over by another ELEGOO client (ElegooSlicer or another '
+                                  'ResinLink). Close it, then click Reconnect.')
+            return
+        if self.paused and not forced:
+            return
+        self.paused = False
+        healthy = self.transport is not None and self.transport.is_open() and self.expires - self.wall_clock() > 300
+        if healthy or self.clock() < self.next_attempt:
+            return
+        if self.transport is not None and not self.transport.is_open():
+            self._state('offline', 'Cloud connection lost; reconnecting')
+        try:
+            self._ensure_open()
+        except CloudAuthError:
+            pass
+        except CloudError:
+            delay = self.retry_delays[min(self.failures, len(self.retry_delays) - 1)] if self.retry_delays else 30
+            self.failures += 1
+            self.next_attempt = self.clock() + delay
+
     def _loop(self):
         while self.running:
             try:
@@ -726,6 +874,9 @@ class CloudLink:
                 job = None
             if job is None and not self.running:
                 break
+            if job is not None and job[0] == '__wake__':
+                job = None
+            self._maintain()
             self._pump()
             if job is not None:
                 self._send(*job)
@@ -738,7 +889,7 @@ class CloudLink:
         try:
             while True:
                 job = self.jobs.get_nowait()
-                if job:
+                if job and len(job) > 1:
                     job[1].error = CloudError('Cloud link closed.')
                     job[1].event.set()
         except queue.Empty:

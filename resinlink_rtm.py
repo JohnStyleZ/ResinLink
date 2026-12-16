@@ -20,6 +20,7 @@ SDK_RELATIVE = Path('engines') / 'agora-rtm' / 'agora-rtm.js'
 SDK_SHA256 = 'ab88be7d970ad01b9fcc38ef533f5371ae5b828530f0d6c4925edec67542ab57'
 FAKE_ORIGIN = 'https://rtm.resinlink.local/'
 LOGIN_TIMEOUT_MS = 20000
+KICK_REASONS = ('SAME_UID_LOGIN', 'KICKED_OUT_BY_SERVER')
 
 _BOOT = r'''
 async ({appId, uid, token, channel, device}) => {
@@ -34,7 +35,7 @@ async ({appId, uid, token, channel, device}) => {
     state.inbox.push({publisher: e.publisher, message: msg});
     if (state.inbox.length > 500) state.inbox.splice(0, state.inbox.length - 500);
   });
-  rtm.addEventListener('status', e => { state.status = e.state; });
+  rtm.addEventListener('status', e => { state.status = e.state; state.reason = e.reason || ''; });
   const result = await Promise.race([
     rtm.login({token}).then(() => 'ok', e => 'login error ' + (e && (e.code || '')) + ' ' + (e && (e.reason || e.message) || e)),
     new Promise(r => setTimeout(() => r('login timeout'), ''' + str(LOGIN_TIMEOUT_MS) + r''')),
@@ -54,7 +55,7 @@ async (text) => {
 }
 '''
 
-_POLL = r'''() => { const s = window.__rl; return {status: s.status, items: s.inbox.splice(0)}; }'''
+_POLL = r'''() => { const s = window.__rl; return {status: s.status, reason: s.reason || '', items: s.inbox.splice(0)}; }'''
 
 
 def app_dir():
@@ -108,6 +109,7 @@ class PlaywrightTransport:
             raise cloud.CloudError(runtime_problem() or 'Agora RTM SDK not found.')
         sdk = sdk_path.read_text(encoding='utf-8')
         self._open = False
+        self.kicked = False
         self._manager = sync_playwright().start()
         self.browser = None
         try:
@@ -144,6 +146,8 @@ class PlaywrightTransport:
         state = self.page.evaluate(_POLL)
         if state.get('status') in ('DISCONNECTED', 'FAILED'):
             self._open = False
+            # Another client logged in with the same RTM user (e.g. ElegooSlicer or a second ResinLink).
+            self.kicked = state.get('reason') in KICK_REASONS
         return state.get('items') or []
 
     def is_open(self):
@@ -162,7 +166,8 @@ class PlaywrightTransport:
         self._manager = None
 
 
-def open_link(matrix: cloud.MatrixClient, printer: cloud.CloudPrinter, on_message=None, on_state=None):
-    """CloudLink to one printer using the browser transport."""
+def open_link(matrix: cloud.MatrixClient, printer: cloud.CloudPrinter, on_message=None, on_state=None, keep_open=True):
+    """CloudLink to one printer using the browser transport. With keep_open the session is opened in the
+    background right away and re-opened automatically (new RTM token, dropped connection)."""
     return cloud.CloudLink(lambda creds: PlaywrightTransport(creds, printer.device_uid),
-                           matrix.rtm_credentials, printer.device_uid, on_message, on_state)
+                           matrix.rtm_credentials, printer.device_uid, on_message, on_state, keep_open=keep_open)

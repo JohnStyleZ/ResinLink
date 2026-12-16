@@ -32,6 +32,12 @@ def main(argv=None):
         print(problem)
         return 2
     matrix = cloud.MatrixClient(cloud.SessionStore(args.data_dir / cloud.SESSION_FILE))
+    if matrix.signed_in:
+        try:
+            matrix.restore()
+            print('Restored cached session for', matrix.email or 'account', '(no password used)')
+        except cloud.CloudAuthError as error:
+            print('Cached session rejected:', error)
     if not matrix.signed_in:
         email, password = os.environ.get('ELEGOO_EMAIL'), os.environ.get('ELEGOO_PASSWORD')
         if not (email and password):
@@ -46,7 +52,7 @@ def main(argv=None):
         print('No printers are bound to this account.')
         return 1
     printer = printers[0]
-    link = rtm.open_link(matrix, printer, on_state=lambda s: print('[link]', s))
+    link = rtm.open_link(matrix, printer, on_state=lambda state, text: print('[link]', text), keep_open=False)
     try:
         status = link.request(cloud.query(cloud.STATUS, printer.model))['Data']
         job = link.request(cloud.query(cloud.PRINT_STATUS, printer.model))['Data']

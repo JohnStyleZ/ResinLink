@@ -36,9 +36,10 @@ Live exposure/rest/layer adjustments are unsupported on tested firmware. Researc
 
 ## ELEGOO cloud control (stock firmware)
 
-Stock Saturn 4 Ultra 16K firmware accepts motion, light and job commands only through ELEGOO's cloud (the same route the ELEGOO app uses). Open **Cloud control (ELEGOO)…** in the sidebar, or start with `--cloud`.
+Stock Saturn 4 Ultra 16K firmware accepts motion, light and job commands only through ELEGOO's cloud (the same route the ELEGOO app uses). Click **Cloud control (ELEGOO)** in the sidebar to show the cloud page in the dashboard area, or start with `--cloud`. Click a LAN printer to return to the LAN dashboard.
 
-- **Sign in** with the ELEGOO account the printer is bound to. The password is encrypted and sent only to ELEGOO; it is never saved. Session tokens are cached in `cloud-session.json` in the app-data folder until you choose **Sign out**. `ELEGOO_EMAIL` / `ELEGOO_PASSWORD` environment variables prefill the dialog.
+- **Sign in** inline with the ELEGOO account the printer is bound to, using **Password** or **Email code** (Send code → enter the e-mailed code → Sign in). The password is never saved. You stay signed in: the session in `cloud-session.json` (app-data folder) is restored and renewed automatically; only **Sign out**, or ELEGOO rejecting the session, shows the form again.
+- **Connection** starts by itself after sign-in (the only printer, or the last one used when several are bound) and reconnects automatically. The coloured indicator shows Connected, Connecting, Offline — retrying, or Paused — in use elsewhere (ElegooSlicer or another ResinLink took the connection; close it and click **Reconnect**).
 - **Live status** refreshes every 5 seconds: Z position, light, release-film cycles, firmware, and for a running print the file, layer progress and current exposure.
 - **Z axis**: move up or down by 0.01-200 mm. Moves over 10 mm ask for confirmation; moves and homing are blocked while a print is active. **STOP MOTION** sends the motor stop command at any time.
 - **Light** on/off, **Pause / Resume / Stop print** (stop asks first) and **Rename printer**.

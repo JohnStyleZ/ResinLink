@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QPaint
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QMenu,
-    QSizePolicy, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QCheckBox, QDoubleSpinBox, QSpinBox, QSystemTrayIcon)
+    QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QCheckBox, QDoubleSpinBox, QSpinBox, QSystemTrayIcon)
 
 import resinlink_core as core
 from resinlink_paths import default_data_dir, default_download_dir
@@ -282,7 +282,7 @@ class MainWindow(QMainWindow):
         self.files = []
         self.local_files = []
         self.camera_worker = None
-        self.cloud_window = None
+        self.cloud_panel = None
         self.camera_image = None
         self.pending = {}
         self.last_queue_states = {}
@@ -319,6 +319,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage('Ready · LAN connections only')
         if not offline:
             QTimer.singleShot(250, self.scan)
+            QTimer.singleShot(1500, self.restore_cloud_session)
 
     def build(self):
         central = QWidget()
@@ -342,13 +343,14 @@ class MainWindow(QMainWindow):
         side.addLayout(row)
         self.device_list = QListWidget()
         self.device_list.currentItemChanged.connect(self.select_printer)
+        self.device_list.itemClicked.connect(lambda item: self.show_lan_view())
         side.addWidget(self.device_list, 1)
         self.network_hint = label('Discover printers on your network, or add one by IP.', 'muted')
         self.network_hint.setWordWrap(True)
         side.addWidget(self.network_hint)
         side.addWidget(button('+ Add printer by IP', self.add_ip))
         side.addWidget(button('Connection settings', self.connection_settings))
-        self.cloud_button = button('Cloud control (ELEGOO)…', self.open_cloud)
+        self.cloud_button = button('Cloud control (ELEGOO)', self.open_cloud)
         self.cloud_button.setToolTip('Control a stock-firmware printer through the ELEGOO cloud (internet required).')
         side.addWidget(self.cloud_button)
         side.addSpacing(16)
@@ -549,7 +551,10 @@ class MainWindow(QMainWindow):
         self.transfer_details.hide()
         transfer_layout.addWidget(self.transfer_details)
         main.addWidget(transfer_page)
-        outer.addWidget(body, 1)
+        self.view_stack = QStackedWidget()
+        self.view_stack.addWidget(body)
+        self.lan_view = body
+        outer.addWidget(self.view_stack, 1)
         self.update_actions()
 
     def save_settings(self):
@@ -651,17 +656,47 @@ class MainWindow(QMainWindow):
             self.found_printers(matching)
         self.task('manual-discovery', lambda: core.discover([ip], 2), done)
 
+    def ensure_cloud_panel(self):
+        if self.cloud_panel is None:
+            from resinlink_cloud_ui import CloudPanel
+            self.cloud_panel = CloudPanel(self.data_dir, self, settings=self.settings, save_settings=self.save_settings)
+            self.view_stack.addWidget(self.cloud_panel)
+        return self.cloud_panel
+
     def open_cloud(self):
-        if self.cloud_window is None:
-            try:
-                from resinlink_cloud_ui import CloudWindow
-                self.cloud_window = CloudWindow(self.data_dir, self)
-            except Exception as error:
-                QMessageBox.warning(self, 'Cloud control', 'Cloud control could not start: ' + str(error))
-                return
-        self.cloud_window.show()
-        self.cloud_window.raise_()
-        self.cloud_window.activateWindow()
+        """Show ELEGOO cloud control in the dashboard area (sign-in form inline when needed)."""
+        try:
+            panel = self.ensure_cloud_panel()
+        except Exception as error:
+            QMessageBox.warning(self, 'Cloud control', 'Cloud control could not start: ' + str(error))
+            return
+        self.view_stack.setCurrentWidget(panel)
+        panel.set_page_visible(True)
+        self.set_sidebar_active(self.cloud_button, True)
+        self.device_list.clearSelection()
+
+    def show_lan_view(self):
+        if self.view_stack.currentWidget() is not self.lan_view:
+            self.view_stack.setCurrentWidget(self.lan_view)
+            if self.cloud_panel is not None:
+                self.cloud_panel.set_page_visible(False)
+            self.set_sidebar_active(self.cloud_button, False)
+
+    def set_sidebar_active(self, widget, active):
+        widget.setObjectName('primary' if active else '')
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+    def restore_cloud_session(self):
+        """Background restore of a cached ELEGOO session so cloud control is ready without clicks."""
+        if self.offline or self.cloud_panel is not None:
+            return
+        try:
+            from resinlink_cloud import SESSION_FILE
+            if (self.data_dir / SESSION_FILE).is_file():
+                self.ensure_cloud_panel()
+        except Exception as error:
+            self.statusBar().showMessage('Cloud control unavailable: ' + str(error))
 
     def connection_settings(self):
         p = self.current_printer()
@@ -1749,8 +1784,8 @@ class MainWindow(QMainWindow):
                 return
         self.transfers.shutdown()
         self.stop_camera()
-        if self.cloud_window is not None:
-            self.cloud_window.close()
+        if self.cloud_panel is not None:
+            self.cloud_panel.shutdown()
         for monitor in self.monitors.values():
             monitor.stop.set()
         self.save_settings()
