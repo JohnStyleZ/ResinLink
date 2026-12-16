@@ -897,7 +897,7 @@ class CloudSection(QFrame):
         self.down_button = _button('▼ Down', lambda: self.move(False))
         layout.addLayout(pair(self.distance, self.up_button))
         self.home_button = _button('Home Z…', self.home)
-        layout.addLayout(pair(self.down_button, self.home_button))
+        layout.addLayout(pair(self.home_button, self.down_button))
         self.stop_motion_button = _button('■ STOP', self.stop_motion, 'danger')
         self.stop_motion_button.setToolTip('Emergency stop for the Z motor.')
         self.light_on_button = _button('Light on', lambda: self.set_light(True))
