@@ -458,7 +458,12 @@ class MainWindow(QMainWindow):
         self.network_hint = label('Discover printers on your network, or add one by IP.', 'muted')
         self.network_hint.setWordWrap(True)
         side.addWidget(self.network_hint)
-        side.addWidget(button('+ Add printer by IP', self.add_ip))
+        self.add_ip_button = button('+ Add printer by IP', self.add_ip)
+        side.addWidget(self.add_ip_button)
+        self.pair_button = button('Add printer to cloud…', self.open_pair)
+        self.pair_button.setToolTip('Bind a printer to your ELEGOO account with the 6-letter PIN from its Bind device screen.')
+        self.pair_button.setVisible(self.list_mode == 'cloud')
+        side.addWidget(self.pair_button)
         side.addWidget(button('Connection settings', self.connection_settings))
         self.cloud_button = button('Cloud control (ELEGOO)', self.open_cloud)
         self.cloud_button.setToolTip('Sign in to ELEGOO cloud for Z, light, exposure and rename controls (internet required).')
@@ -826,6 +831,15 @@ class MainWindow(QMainWindow):
             return True
         return SignInDialog(self.cloud, self).exec() == QDialog.DialogCode.Accepted
 
+    def open_pair(self):
+        """Cloud mode: bind a printer to the account with its PIN. Signs in first when needed."""
+        from resinlink_cloud_ui import PairPrinterDialog
+        if not self.cloud.signed_in and (self.offline or not self.open_cloud() or not self.cloud.signed_in):
+            return None
+        dialog = PairPrinterDialog(self.cloud, list(self.printers.values()), self)
+        dialog.exec()
+        return dialog
+
     def set_list_mode(self, mode, ask=True):
         if mode not in ('local', 'cloud'):
             mode = 'local'
@@ -841,6 +855,8 @@ class MainWindow(QMainWindow):
             self.settings['printer_list_mode'] = mode
             self.save_settings()
         self.scan_button.setText('Discover' if mode == 'local' else 'Refresh')
+        self.add_ip_button.setVisible(mode == 'local')
+        self.pair_button.setVisible(mode == 'cloud')
         self.network_hint.setText('Discover printers on your network, or add one by IP.' if mode == 'local' else
                                   'Printers bound to your ELEGOO account. Status and controls come over the cloud.'
                                   if self.cloud.signed_in else 'Sign in to ELEGOO cloud to list your account printers.')

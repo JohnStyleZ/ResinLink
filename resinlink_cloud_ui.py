@@ -9,6 +9,7 @@ This module adds that to the existing LAN dashboard instead of a separate view:
 * CloudSection: the "ELEGOO CLOUD" strip inside the dashboard (Z, home, stop, light,
   live exposure, rename) with a connection indicator.
 * ExposureDialog / CloudHistoryDialog: popups used by the dashboard.
+* PairPrinterDialog: "Add printer to cloud" with the PIN from the printer's Bind device screen.
 """
 from __future__ import annotations
 
@@ -16,8 +17,9 @@ import os
 import threading
 from datetime import datetime
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
+from PySide6.QtCore import QObject, QRegularExpression, Qt, QTimer, Signal
+from PySide6.QtGui import QRegularExpressionValidator
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
     QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
     QTabWidget, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -91,6 +93,7 @@ class CloudController(QObject):
     state_changed = Signal(str, str)
     status_changed = Signal()
     message = Signal(str)
+    pair_progress = Signal(str)
     _done = Signal(str, object, object)
     _link_state = Signal(object, str, str)
 
@@ -238,6 +241,16 @@ class CloudController(QObject):
         self.matrix.logout()
         self._signed_out()
         self.message.emit('Signed out of ELEGOO cloud; cached session removed')
+
+    def pair_printer(self, serial, pcode, pin, name, done, failed, force=False, cancelled=None):
+        """PIN pairing on a worker thread; progress text arrives through pair_progress."""
+        def work():
+            return cloud.pair_printer(self.matrix, serial, pcode, pin, name, force=force,
+                                      progress=self.pair_progress.emit, cancelled=cancelled)
+        def finished(result):
+            self.load_printers()
+            done(result)
+        return self.run('pair', work, finished, failed)
 
     # ------------------------------------------------------------------ printers and link
     def load_printers(self):
@@ -491,6 +504,178 @@ class SignInDialog(QDialog):
         self.code_button.setEnabled(False)
         self.say('Signing in…')
         self.controller.sign_in_code(email, code, self._success, self._failed)
+
+
+class PairPrinterDialog(QDialog):
+    """Add printer to cloud: bind a printer to the signed-in account with the 6-letter PIN from its screen."""
+
+    MANUAL = '__manual__'
+
+    def __init__(self, controller, lan_printers=(), parent=None):
+        super().__init__(parent)
+        self.controller = controller
+        self.cancel_event = threading.Event()
+        self.busy = False
+        self.setWindowTitle('Add printer to ELEGOO cloud')
+        self.setModal(True)
+        self.setMinimumWidth(480)
+        layout = QVBoxLayout(self)
+        note = _label('On the printer, open <b>Settings → Bind device</b>. It shows a 6-letter PIN. Type it here instead '
+                      'of scanning the QR code with the ELEGOO app. The printer needs internet access.', 'muted')
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        form = QFormLayout()
+        self.printer_box = QComboBox()
+        bound = set(controller.serials()) if controller.signed_in else set()
+        for p in lan_printers:
+            board = str(getattr(p, 'board', '') or '')
+            if not board:
+                continue
+            model = str(getattr(p, 'model', '') or cloud.DEFAULT_MACHINE_TYPE)
+            name = str(getattr(p, 'name', '') or model)
+            ip = str(getattr(p, 'ip', '') or '')
+            suffix = ' · already on this account' if board in bound else ''
+            self.printer_box.addItem(f'{name} · {ip} · {board}{suffix}', (board, model, name))
+        self.printer_box.addItem('Other printer (type the serial, or leave it empty)', self.MANUAL)
+        self.printer_box.currentIndexChanged.connect(self._choose)
+        form.addRow('Printer', self.printer_box)
+        self.serial_edit = QLineEdit()
+        self.serial_edit.setPlaceholderText('MainboardID, or empty to look it up from the PIN')
+        self.serial_edit.setMaxLength(32)
+        self.serial_edit.setValidator(QRegularExpressionValidator(QRegularExpression(r'[A-Za-z0-9_]{0,32}'), self))
+        form.addRow('Serial', self.serial_edit)
+        self.model_edit = QLineEdit(cloud.DEFAULT_MACHINE_TYPE)
+        self.model_edit.setMaxLength(64)
+        form.addRow('Model', self.model_edit)
+        self.pin_edit = QLineEdit()
+        self.pin_edit.setPlaceholderText('ABCDEF')
+        self.pin_edit.setMaxLength(6)
+        self.pin_edit.setValidator(QRegularExpressionValidator(QRegularExpression(r'[A-Za-z]{0,6}'), self))
+        self.pin_edit.textEdited.connect(self._upper)
+        self.pin_edit.returnPressed.connect(self.pair)
+        font = self.pin_edit.font()
+        font.setPointSize(font.pointSize() + 6)
+        font.setLetterSpacing(font.SpacingType.AbsoluteSpacing, 4)
+        self.pin_edit.setFont(font)
+        form.addRow('PIN', self.pin_edit)
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText('Optional, e.g. Saturn (garage)')
+        self.name_edit.setMaxLength(cloud.MAX_NAME_LENGTH)
+        form.addRow('Name', self.name_edit)
+        layout.addLayout(form)
+        self.status = _label('Confirm on the printer screen if it asks. Pairing waits up to 2 minutes.', 'muted')
+        self.status.setWordWrap(True)
+        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.status)
+        row = QHBoxLayout()
+        row.addStretch()
+        self.pair_button = _button('Pair', self.pair, 'primary')
+        row.addWidget(self.pair_button)
+        self.close_button = _button('Cancel', self.reject)
+        row.addWidget(self.close_button)
+        layout.addLayout(row)
+        controller.pair_progress.connect(self._progress)
+        self.result_printer = None
+        self._choose()
+        if not controller.signed_in:
+            self.say('Sign in to ELEGOO cloud first.', True)
+            self.pair_button.setEnabled(False)
+
+    def _choose(self, *_):
+        data = self.printer_box.currentData()
+        manual = data == self.MANUAL
+        self.serial_edit.setEnabled(manual and not self.busy)
+        if manual:
+            self.serial_edit.clear()
+        else:
+            board, model, _name = data
+            self.serial_edit.setText(board)
+            self.model_edit.setText(model)
+
+    def _upper(self, text):
+        upper = text.upper()
+        if upper != text:
+            pos = self.pin_edit.cursorPosition()
+            self.pin_edit.setText(upper)
+            self.pin_edit.setCursorPosition(pos)
+
+    def say(self, text, error=False):
+        self.status.setStyleSheet('color:#f0b4ac' if error else 'color:#97a4aa')
+        self.status.setText(text)
+
+    def _progress(self, text):
+        if self.busy:
+            self.say(text)
+
+    def _set_busy(self, busy):
+        self.busy = busy
+        for widget in (self.printer_box, self.model_edit, self.pin_edit, self.name_edit):
+            widget.setEnabled(not busy)
+        self.serial_edit.setEnabled(not busy and self.printer_box.currentData() == self.MANUAL)
+        self.pair_button.setEnabled(not busy)
+        self.close_button.setText('Stop waiting' if busy else ('Done' if self.result_printer else 'Cancel'))
+
+    def values(self):
+        """Validated (serial, pcode, pin, name); serial may be '' (looked up from the PIN)."""
+        serial = self.serial_edit.text().strip()
+        if serial:
+            serial = cloud.check_serial(serial)
+        return serial, cloud.check_pcode(self.model_edit.text()), cloud.check_pin(self.pin_edit.text()), \
+            cloud.check_device_name(self.name_edit.text())
+
+    def pair(self, force=False):
+        if self.busy or not self.controller.signed_in:
+            return
+        try:
+            serial, pcode, pin, name = self.values()
+        except ValueError as error:
+            self.say(str(error), True)
+            return
+        self.cancel_event.clear()
+        self._set_busy(True)
+        self.say('Force binding…' if force else 'Checking the PIN with ELEGOO…')
+        started = self.controller.pair_printer(serial, pcode, pin, name, self._paired, self._failed, force=force,
+                                               cancelled=self.cancel_event.is_set)
+        if not started:
+            self._set_busy(False)
+            self.say('Pairing is already running.', True)
+
+    def _paired(self, result):
+        self.result_printer = result.printer
+        self._set_busy(False)
+        self.pin_edit.clear()
+        self.pair_button.setEnabled(False)
+        if result.already:
+            self.say(f'{result.printer.name} ({result.printer.serial}) is already on your ELEGOO account.')
+        else:
+            self.say(f'Paired: {result.printer.name} ({result.printer.serial}) is on your account and appears in the Cloud list.')
+        self.close_button.setText('Done')
+
+    def _failed(self, error):
+        self._set_busy(False)
+        if isinstance(error, cloud.BindNeedsForce):
+            self.say(str(error), True)
+            if confirm(self, 'Force bind?', 'This printer may be bound to another account; force bind?\n\n'
+                       'Force binding moves it to your account and removes it from the other one. Only do this for a '
+                       'printer you own.'):
+                self.pair(force=True)
+            return
+        self.say(str(error) or type(error).__name__, True)
+
+    def reject(self):
+        if self.busy:
+            self.cancel_event.set()
+            self.say('Stopping…')
+            return
+        super().reject()
+
+    def done(self, code):
+        self.cancel_event.set()
+        try:
+            self.controller.pair_progress.disconnect(self._progress)
+        except (RuntimeError, TypeError):
+            pass
+        super().done(code)
 
 
 class AccountDialog(QDialog):

@@ -17,6 +17,8 @@ access/refresh tokens are cached (see SessionStore) and they can be cleared with
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import queue
@@ -26,6 +28,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote, unquote_plus, urlencode, urlsplit
 
 MATRIX_BASE = 'https://matrix.elegoo.com'
 CLIENT_ID = 'Graft'
@@ -250,15 +253,20 @@ class MatrixClient:
         self.session = store.load()
 
     # -- low level
-    def request(self, method, path, payload=None, auth=True):
+    def request(self, method, path, payload=None, auth=True, body=None, extra_headers=None):
+        """JSON request. body (str) sends those exact bytes instead of payload, for signed requests."""
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': USER_AGENT}
         if auth:
             session = self.session
             if not session:
                 raise CloudAuthError('Sign in to your ELEGOO account.')
             headers['Authorization'] = 'Bearer ' + session['accessToken']
+        headers.update(extra_headers or {})
         try:
-            response = self.http.request(method, self.base + path, json=payload, headers=headers, timeout=20)
+            if body is None:
+                response = self.http.request(method, self.base + path, json=payload, headers=headers, timeout=20)
+            else:
+                response = self.http.request(method, self.base + path, data=body.encode('utf-8'), headers=headers, timeout=20)
         except Exception as error:
             raise CloudNetworkError('Cannot reach the ELEGOO cloud: ' + type(error).__name__) from None
         try:
@@ -409,9 +417,12 @@ class MatrixClient:
     def _slicer_tokens(self):
         return self.call('GET', '/api/v1/device-management-server/device/list/agora-token?source=slicer') or {}
 
+    def device_rows(self):
+        data = self.call('GET', DEVICE_LIST_PATH) or []
+        return data if isinstance(data, list) else []
+
     def printers(self):
-        data = self.call('GET', '/api/v1/device-management-server/device/list') or []
-        return parse_printers(data)
+        return parse_printers(self.device_rows())
 
     def rtm_credentials(self):
         token = self._slicer_tokens().get('agoraToken') or {}
@@ -427,6 +438,255 @@ class MatrixClient:
             raise CloudError('ELEGOO cloud did not return camera credentials for this account.')
         return RtcCredentials(channel=str(serial), uid=int(token['rtcUserId']), token=token['rtcToken'],
                               expires=float(token.get('rtcExpiresIn') or self.clock() + 3600))
+
+    # -- pairing: bind a printer to this account with the PIN from its "Bind device" screen
+    def pincode_detail(self, pcode, pin):
+        """Read-only: which printer a PIN belongs to (serialNo, pcode, pincode, expiresIn)."""
+        query = urlencode({'pcode': check_pcode(pcode), 'pincode': check_pin(pin)}, quote_via=quote)
+        data = self.call('GET', PINCODE_DETAIL_PATH + '?' + query)
+        return data if isinstance(data, dict) else {}
+
+    def bind_printer(self, serial, pcode, pin, name='', manual_confirm=True):
+        """Ask ELEGOO to bind the printer (slicer API). Raises BindNeedsForce on 30007 (bound elsewhere)."""
+        payload = bind_payload(serial, pcode, pin, name, manual_confirm)
+        try:
+            return self.call('POST', BIND_PATH, payload)
+        except CloudAuthError:
+            raise
+        except CloudError as error:
+            raise bind_error(error) from None
+
+    def api_signing_secret(self, user_id=None):
+        """Per-session secret the ELEGOO app uses for signed requests (mqtt-link/mqtt-client 'secret')."""
+        if user_id is None:
+            token = self._slicer_tokens().get('agoraToken') or {}
+            user_id = token.get('userId')
+        if not user_id:
+            raise CloudError('ELEGOO cloud did not return the account id needed to sign the request.')
+        client_id = mqtt_client_id(user_id, int(self.clock() * 1000))
+        data = self.call('GET', MQTT_CLIENT_PATH + '?mqttClientId=' + quote(client_id, safe=''))
+        secret = (data or {}).get('secret') if isinstance(data, dict) else None
+        if not secret:
+            raise CloudError('ELEGOO cloud did not return a signing secret, so force bind is not possible.')
+        return str(secret)
+
+    def force_bind_printer(self, serial, pcode, pin, manual_confirm=True, user_id=None):
+        """Signed force bind (ELEGOO app: device-management-server/device/bind/force) after error 30007."""
+        payload = bind_payload(serial, pcode, pin, '', manual_confirm, include_name=False)
+        body = compact_json(payload)
+        def attempt():
+            secret = self.api_signing_secret(user_id)
+            headers = api_signing_headers(body, secret, FORCE_BIND_PATH, int(self.clock() * 1000))
+            return self.request('POST', FORCE_BIND_PATH, auth=True, body=body, extra_headers=headers)
+        self.ensure_token()
+        try:
+            try:
+                return attempt()
+            except CloudAuthError:
+                self.refresh()
+                return attempt()
+        except CloudAuthError:
+            raise
+        except CloudError as error:
+            raise bind_error(error) from None
+
+    def bound_row(self, serial):
+        for row in self.device_rows():
+            if isinstance(row, dict) and str(row.get('serialNo')) == serial and row.get('bindStatus', 1) == 1:
+                return row
+        return None
+
+
+# ---------------------------------------------------------------- pairing
+
+DEVICE_LIST_PATH = '/api/v1/device-management-server/device/list'
+BIND_PATH = '/api/v1/device-management-server/device/bind'
+FORCE_BIND_PATH = '/api/v1/device-management-server/device/bind/force'
+PINCODE_DETAIL_PATH = '/api/v1/device-management-server/device/pincode/detail'
+MQTT_CLIENT_PATH = '/api/v1/device-management-server/mqtt-link/mqtt-client'
+SIGNING_INFO = b'device-management-sign'
+BIND_WAIT_S = 120.0
+BIND_POLL_S = 3.0
+# Error codes and texts from the ELEGOO app (api_util.dart handlerError).
+CODE_BAD_SERIAL, CODE_BOUND_ELSEWHERE, CODE_BIND_PENDING, CODE_BAD_PIN, CODE_MODEL_MISMATCH = 30003, 30007, 30008, 30010, 30012
+CODE_MODEL_UNKNOWN = 60210
+BIND_ERRORS = {
+    CODE_BAD_SERIAL: 'ELEGOO does not recognise that serial number. Check the MainboardID.',
+    CODE_BOUND_ELSEWHERE: 'This printer is already bound to another ELEGOO account.',
+    CODE_BAD_PIN: 'Wrong or expired PIN. Open Bind device on the printer again and type the new 6 letters.',
+    CODE_MODEL_MISMATCH: 'The printer model and PIN do not match. Check the model and the PIN.',
+    CODE_MODEL_UNKNOWN: 'ELEGOO does not know this printer model.',
+}
+
+
+class BindNeedsForce(CloudError):
+    """Bind refused with 30007: the printer is bound to another account; a force bind can take it over."""
+
+
+class BindTimeout(CloudError):
+    """The bind was accepted but the printer never appeared on the account."""
+
+
+def bind_error(error):
+    text = BIND_ERRORS.get(error.code)
+    if error.code == CODE_BOUND_ELSEWHERE:
+        return BindNeedsForce(text, error.code, error.server_message)
+    if text:
+        detail = f' (ELEGOO {error.code}' + (f': {error.server_message})' if error.server_message else ')')
+        return CloudError(text + detail, error.code, error.server_message)
+    return error
+
+
+def check_pin(pin):
+    value = re.sub(r'[\s-]', '', str(pin or '')).upper()
+    if not re.fullmatch(r'[A-Z]{6}', value):
+        raise ValueError('Enter the 6-letter PIN shown on the printer (Settings → Bind device).')
+    return value
+
+
+def check_serial(serial):
+    value = str(serial or '').strip()
+    if not re.fullmatch(r'\w{12,32}', value, re.ASCII):
+        raise ValueError('Enter the printer serial (MainboardID): 12–32 letters and digits.')
+    return value
+
+
+def check_pcode(pcode):
+    value = str(pcode or '').strip() or DEFAULT_MACHINE_TYPE
+    if len(value) > 64 or any(ord(c) < 32 for c in value):
+        raise ValueError('Enter the printer model, for example "Saturn 4 Ultra 16K".')
+    return value
+
+
+def check_device_name(name):
+    value = str(name or '').strip()
+    if len(value) > MAX_NAME_LENGTH or any(ord(c) < 32 for c in value):
+        raise ValueError(f'Printer name: at most {MAX_NAME_LENGTH} characters.')
+    return value
+
+
+def bind_payload(serial, pcode, pin, name='', manual_confirm=True, include_name=True):
+    """Body for device/bind (slicer SDK field order). manualConfirm=True: PIN typed by hand."""
+    payload = {'serialNo': check_serial(serial), 'pcode': check_pcode(pcode), 'pincode': check_pin(pin)}
+    name = check_device_name(name)
+    if include_name:
+        payload['deviceName'] = name
+    payload['manualConfirm'] = bool(manual_confirm)
+    return payload
+
+
+def compact_json(payload):
+    """Same bytes as Dart's jsonEncode: no spaces, non-ASCII kept."""
+    return json.dumps(payload, separators=(',', ':'), ensure_ascii=False)
+
+
+def mqtt_client_id(user_id, now_ms):
+    return f'elegooapp{user_id}-{int(now_ms)}'
+
+
+def canonical_query(path):
+    """Sorted 'key=value' pairs of the query, without any signature parameter (ApiRequestSigner.canonicalQuery)."""
+    query = urlsplit(path).query
+    pairs = []
+    for part in query.split('&') if query else []:
+        key, _, value = part.partition('=')
+        key = unquote_plus(key)
+        if key.lower() in ('signature', 'x-signature'):
+            continue
+        pairs.append(f'{key}={unquote_plus(value)}')
+    return '&'.join(sorted(pairs))
+
+
+def create_nonce():
+    return secrets.token_bytes(8).hex()
+
+
+def signing_key(secret):
+    """HKDF-SHA256 (zero salt, info 'device-management-sign', 32 bytes) of the session secret."""
+    prk = hmac.new(bytes(32), str(secret).encode('utf-8'), hashlib.sha256).digest()
+    return hmac.new(prk, SIGNING_INFO + b'\x01', hashlib.sha256).digest()
+
+
+def api_signing_headers(body, secret, path, timestamp_ms, nonce=None):
+    """X-Timestamp / X-Nonce / X-Sign-Alg / X-Signature, as the ELEGOO app's ApiRequestSigner.headers builds them."""
+    if not secret:
+        raise CloudError('API signing secret is missing.')
+    nonce = nonce or create_nonce()
+    stamp = str(int(timestamp_ms))
+    body_md5 = hashlib.md5(body.encode('utf-8')).hexdigest()
+    text = f'{canonical_query(path)}\n{body_md5}\n{stamp}\n{nonce}'
+    signature = hashlib.md5(signing_key(secret) + b'\n' + text.encode('utf-8')).hexdigest()
+    return {'X-Timestamp': stamp, 'X-Nonce': nonce, 'X-Sign-Alg': 'MD5', 'X-Signature': signature}
+
+
+@dataclass
+class PairResult:
+    printer: CloudPrinter
+    already: bool = False
+    forced: bool = False
+
+
+def pair_printer(client, serial, pcode, pin, name='', force=False, progress=None, cancelled=None,
+                 wait=BIND_WAIT_S, interval=BIND_POLL_S, sleep=time.sleep, clock=time.monotonic):
+    """PIN pairing: check the PIN (read-only), bind, then poll the device list until the printer appears.
+
+    serial may be empty: the PIN detail says which printer it belongs to. Raises BindNeedsForce (30007)
+    when force is False, BindTimeout when the printer never shows up (not confirmed, rejected, or offline)."""
+    say = progress or (lambda text: None)
+    cancelled = cancelled or (lambda: False)
+    pin = check_pin(pin)
+    pcode = check_pcode(pcode)
+    name = check_device_name(name)
+    serial = check_serial(serial) if str(serial or '').strip() else ''
+    if serial:
+        row = client.bound_row(serial)
+        if row:
+            return PairResult(parse_printers([row])[0], already=True)
+    say('Checking the PIN with ELEGOO…')
+    try:
+        detail = client.pincode_detail(pcode, pin)
+    except CloudAuthError:
+        raise
+    except CloudError as error:
+        raise bind_error(error) from None
+    pin_serial = str(detail.get('serialNo') or '')
+    if serial and pin_serial and pin_serial != serial:
+        raise CloudError(f'That PIN belongs to a different printer (serial {pin_serial}), not {serial}. '
+                         'Check which printer shows it.')
+    serial = serial or pin_serial
+    if not serial:
+        raise CloudError('ELEGOO did not say which printer this PIN belongs to. Choose the printer or type its serial.')
+    serial = check_serial(serial)
+    pcode = check_pcode(detail.get('pcode') or pcode)
+    say('Sending the bind request…')
+    pending = False
+    try:
+        if force:
+            client.force_bind_printer(serial, pcode, pin)
+        else:
+            client.bind_printer(serial, pcode, pin, name)
+    except BindNeedsForce:
+        raise
+    except CloudError as error:
+        if error.code != CODE_BIND_PENDING:
+            raise
+        pending = True
+    say('Waiting for the printer. Confirm on the printer screen if it asks.')
+    end = clock() + wait
+    while True:
+        if cancelled():
+            raise CloudError('Pairing cancelled. If you already confirmed on the printer, press Refresh in the Cloud list.')
+        try:
+            row = client.bound_row(serial)
+        except CloudNetworkError:
+            row = None
+        if row:
+            return PairResult(parse_printers([row])[0], forced=force)
+        if clock() >= end:
+            raise BindTimeout('The printer did not appear on your account within 2 minutes. If the printer asked you to '
+                              'confirm, tap Confirm there and try again; if you pressed Reject, or the PIN expired, open '
+                              'Bind device again for a new PIN.' + (' (ELEGOO reported the bind as pending.)' if pending else ''))
+        sleep(interval)
 
 
 def check_email(email):
