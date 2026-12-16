@@ -1757,6 +1757,51 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
+def cloud_selftest(out):
+    """Hidden packaging check: locate the Agora SDK, start Playwright, launch the headless browser
+    and load the SDK page. Uses no credentials and sends nothing to any printer."""
+    import traceback
+    result = {'frozen': bool(getattr(sys, 'frozen', False)), 'meipass': getattr(sys, '_MEIPASS', None), 'ok': False}
+    try:
+        import resinlink_rtm as rtm
+        from playwright.sync_api import sync_playwright
+        sdk_path = rtm.find_sdk()
+        result['sdk'] = str(sdk_path) if sdk_path else None
+        result['runtime_problem'] = rtm.runtime_problem()
+        if sdk_path is None:
+            raise RuntimeError('Agora RTM SDK not found')
+        sdk = sdk_path.read_text(encoding='utf-8')
+        manager = sync_playwright().start()
+        try:
+            browser, errors = None, []
+            for channel in rtm.browser_channels():
+                try:
+                    browser = manager.chromium.launch(channel=channel, headless=True) if channel else \
+                        manager.chromium.launch(headless=True)
+                    result['browser'] = channel or 'chromium'
+                    break
+                except Exception as error:
+                    errors.append(f'{channel or "chromium"}: {str(error).splitlines()[0]}')
+            result['launch_errors'] = errors
+            if browser is None:
+                raise RuntimeError('no browser launched')
+            result['browser_version'] = browser.version
+            page = browser.new_page()
+            page.route(rtm.FAKE_ORIGIN + '**', lambda route: route.fulfill(
+                content_type='text/html', body='<!doctype html><html><body></body></html>'))
+            page.goto(rtm.FAKE_ORIGIN, timeout=15000)
+            page.add_script_tag(content=sdk)
+            result['agora_rtm_global'] = page.evaluate('() => typeof window.AgoraRTM')
+            result['ok'] = result['agora_rtm_global'] == 'object'
+            browser.close()
+        finally:
+            manager.stop()
+    except Exception:
+        result['error'] = traceback.format_exc()
+    Path(out).write_text(json.dumps(result, indent=2, default=str), encoding='utf-8')
+    return 0 if result['ok'] else 1
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--offline', action='store_true')
@@ -1765,7 +1810,13 @@ def main():
     parser.add_argument('--smoke', action='store_true', help='Open briefly and exit for packaging checks')
     parser.add_argument('--cloud', action='store_true', help='Open ELEGOO cloud control at startup')
     parser.add_argument('--verify-build', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--cloud-selftest', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if '--cloud-selftest' in sys.argv[1:]:
+        pre = argparse.ArgumentParser(add_help=False)
+        pre.add_argument('--cloud-selftest', type=Path)
+        known, _ = pre.parse_known_args()
+        return cloud_selftest(known.cloud_selftest)
     application = QApplication(sys.argv[:1])
     application.setApplicationName('ResinLink')
     application.setOrganizationName('ResinLink')
