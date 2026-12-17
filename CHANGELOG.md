@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.2-beta.4
+
+- Add Linux portable builds with bundled headless Chromium, FFmpeg and UVtools.
+- Add bounded UDP-to-TCP fallback for local camera streams.
+- Refresh the README and dashboard preview for the cloud controls and both platforms.
+- Include ELEGOO cloud control, camera and pairing from the cloud-control work.
+
 ## Unreleased — ELEGOO cloud control (local test build)
 
 - The CLOUD controls moved from the rows under Pause / Resume / Stop / Timelapse into the empty right-hand side of CURRENT PRINT, as a compact vertical block aligned to the top right: CLOUD ● status with Reconnect (or the sign-in link when signed out), Z readout, then distance / ▲ Up, ▼ Down / Home Z…, ■ STOP / Light on, Light off / Exposure… / Rename…. The rows under the print buttons are gone, so the file panes get that height. Behaviour and confirmations are unchanged.
