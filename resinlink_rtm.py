@@ -96,7 +96,7 @@ def browser_channels():
         return [None if preferred.lower() == 'chromium' else preferred]
     if sys.platform == 'win32':
         return ['msedge', 'chrome', None]
-    return [None, 'chrome', 'msedge']
+    return ['chrome', None, 'msedge']
 
 
 class PlaywrightTransport:
@@ -110,6 +110,8 @@ class PlaywrightTransport:
         sdk = sdk_path.read_text(encoding='utf-8')
         self._open = False
         self.kicked = False
+        from resinlink_browser import configure_bundled_browser
+        configure_bundled_browser()
         self._manager = sync_playwright().start()
         self.browser = None
         try:
@@ -123,7 +125,7 @@ class PlaywrightTransport:
                     errors.append(f'{channel or "chromium"}: {str(error).splitlines()[0]}')
             if self.browser is None:
                 raise cloud.CloudError('No usable browser for cloud messaging (' + '; '.join(errors) +
-                                       '). Install Microsoft Edge, or run: python -m playwright install chromium')
+                                       '). Install Chrome or Edge, or run: python -m playwright install chromium')
             self.page = self.browser.new_page()
             self.page.route(FAKE_ORIGIN + '**', lambda route: route.fulfill(
                 content_type='text/html', body='<!doctype html><html><body></body></html>'))

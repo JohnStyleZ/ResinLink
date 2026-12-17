@@ -31,9 +31,14 @@ def engine_path():
         path = Path(os.environ['RESINLINK_UVTOOLS'])
     else:
         base = Path(sys.executable).parent if getattr(sys, 'frozen', False) else Path(__file__).parent
-        path = base / 'engines' / 'uvtools' / 'UVtoolsCmd.exe'
+        name = 'UVtoolsCmd.exe' if sys.platform == 'win32' else 'UVtoolsCmd'
+        path = base / 'engines' / 'uvtools' / name
+        if not path.is_file() and sys.platform != 'win32':
+            installed = shutil.which(name)
+            if installed:
+                path = Path(installed)
     if not path.is_file():
-        raise FileNotFoundError('The slice settings engine is missing. Use the complete ResinLink release folder.')
+        raise FileNotFoundError('UVtoolsCmd is missing. Install UVtools or set RESINLINK_UVTOOLS to its executable.')
     return path.resolve()
 
 

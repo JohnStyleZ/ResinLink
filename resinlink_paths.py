@@ -6,7 +6,7 @@ from PySide6.QtCore import QStandardPaths
 def default_data_dir():
     root = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
     if not root:
-        raise OSError('Windows did not provide a writable user application-data location.')
+        raise OSError('The system did not provide a user application-data location.')
     return Path(root) / 'ResinLink' / 'data'
 
 

@@ -1,4 +1,4 @@
-"""ResinLink — native Windows LAN resin-printer file manager."""
+"""ResinLink desktop resin-printer manager."""
 from __future__ import annotations
 
 import argparse
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
     QSizePolicy, QSplitter, QTabWidget, QButtonGroup, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QCheckBox, QDoubleSpinBox, QSpinBox, QSystemTrayIcon)
 
 import resinlink_core as core
+from resinlink_lan_camera import open_camera
 from resinlink_paths import default_data_dir, default_download_dir
 from resinlink_jobs import TransferQueue
 from resinlink_storage import rename_local
@@ -203,24 +204,26 @@ class Camera:
             self.events.camera_state.emit(self.token, 'Connecting to camera…')
             url = core.camera_url(self.printer)
             import cv2
-            os.environ['OPENCV_FFMPEG_CAPTURE_OPTIONS'] = 'rtsp_transport;udp'
-            capture = cv2.VideoCapture(url, cv2.CAP_FFMPEG,
-                [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 12000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 4000])
-            if not capture.isOpened():
-                raise RuntimeError('Camera stream could not be opened. Another viewer may be using it.')
+            capture, frame, transport = open_camera(url, self.stop, cv2)
             last = 0
             while not self.stop.is_set():
+                if time.monotonic() - last >= 0.09:
+                    height, width = frame.shape[:2]
+                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    image = QImage(rgb.data, width, height, rgb.strides[0], QImage.Format.Format_RGB888).copy()
+                    self.events.camera.emit(self.token, image)
+                    suffix = f' · {transport.upper()}' if transport else ''
+                    self.events.camera_state.emit(self.token, f'Live · {width} × {height}{suffix}')
+                    last = time.monotonic()
                 ok, frame = capture.read()
-                if not ok:
-                    raise RuntimeError('Camera stream ended. Click Start camera to reconnect.')
-                if time.monotonic() - last < 0.09:
-                    continue
-                height, width = frame.shape[:2]
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                image = QImage(rgb.data, width, height, rgb.strides[0], QImage.Format.Format_RGB888).copy()
-                self.events.camera.emit(self.token, image)
-                self.events.camera_state.emit(self.token, f'Live · {width} × {height}')
-                last = time.monotonic()
+                if not ok or frame is None:
+                    if transport == 'udp' and not self.stop.is_set():
+                        capture.release()
+                        capture = None
+                        self.events.camera_state.emit(self.token, 'Trying TCP camera transport…')
+                        capture, frame, transport = open_camera(url, self.stop, cv2, ('tcp',))
+                        continue
+                    raise RuntimeError('Local camera stream ended. Check the network and close other viewers before reconnecting.')
         except Exception as exc:
             if not self.stop.is_set():
                 self.events.camera_state.emit(self.token, 'Camera unavailable: ' + str(exc))
@@ -2249,6 +2252,8 @@ def cloud_selftest(out):
         if sdk_path is None:
             raise RuntimeError('Agora RTM SDK not found')
         sdk = sdk_path.read_text(encoding='utf-8')
+        from resinlink_browser import configure_bundled_browser
+        configure_bundled_browser()
         manager = sync_playwright().start()
         try:
             browser, errors = None, []

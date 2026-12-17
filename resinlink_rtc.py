@@ -124,6 +124,8 @@ class RtcViewer:
             raise cloud.CloudError('The Agora RTC web SDK file failed its checksum. Run: python tools/setup_agora_rtc.py')
         self.mode = ''
         self.browser = None
+        from resinlink_browser import configure_bundled_browser
+        configure_bundled_browser()
         self._manager = sync_playwright().start()
         try:
             errors = []
@@ -136,7 +138,7 @@ class RtcViewer:
                     errors.append(f'{channel or "chromium"}: {str(error).splitlines()[0]}')
             if self.browser is None:
                 raise cloud.CloudError('No usable browser for the cloud camera (' + '; '.join(errors) +
-                                       '). Install Microsoft Edge, or run: python -m playwright install chromium')
+                                       '). Install Google Chrome, or run: python -m playwright install chromium')
             self.page = self.browser.new_page()
             self.page.route(FAKE_ORIGIN + '**', lambda route: route.fulfill(
                 content_type='text/html', body='<!doctype html><html><body></body></html>'))
