@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.2-beta.5
+
+- Check GitHub releases at startup and show release notes before offering an update.
+- Download and verify portable packages with SHA-256, then restart with confirmation. Keep the newest updater-created backup after successful startup.
+- Add manual update checks and preferences for automatic checks and prereleases.
+- Use the account client ID for ELEGOO cloud login and refresh to allow Matrix and ResinLink sessions to coexist.
+
 ## 0.7.2-beta.4
 
 - Add Linux portable builds with bundled headless Chromium, FFmpeg and UVtools.

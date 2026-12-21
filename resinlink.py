@@ -165,6 +165,7 @@ class Monitor:
     def __init__(self, printer, events):
         self.printer, self.events = printer, events
         self.stop = threading.Event()
+        self.token = uuid.uuid4().hex
         threading.Thread(target=self.loop, daemon=True, name='printer-status').start()
 
     def loop(self):
@@ -184,10 +185,12 @@ class Monitor:
                         except core.websocket.WebSocketTimeoutException:
                             continue
                         if client.latest_status:
-                            self.events.monitor.emit(self.printer.board, {'status': client.latest_status,
-                                'attributes': client.latest_attributes, 'online': True})
+                            if not self.stop.is_set():
+                                self.events.monitor.emit(self.printer.board, {'status': client.latest_status,
+                                    'attributes': client.latest_attributes, 'online': True, '_monitor_token': self.token})
             except Exception as exc:
-                self.events.monitor.emit(self.printer.board, {'online': False, 'error': str(exc)})
+                if not self.stop.is_set():
+                    self.events.monitor.emit(self.printer.board, {'online': False, 'error': str(exc), '_monitor_token': self.token})
                 self.stop.wait(3)
 
 
@@ -414,6 +417,8 @@ class MainWindow(QMainWindow):
         self.on_cloud_account()
         if self.list_mode == 'cloud':
             self.set_list_mode('cloud', ask=False)
+        from resinlink_update_ui import UpdateController
+        self.updater = UpdateController(self, self.data_dir, self.settings, self.save_settings, core.VERSION, offline)
         if not offline:
             QTimer.singleShot(250, self.scan)
             QTimer.singleShot(1200, self.cloud.start)
@@ -471,6 +476,7 @@ class MainWindow(QMainWindow):
         self.cloud_button = button('Cloud control (ELEGOO)', self.open_cloud)
         self.cloud_button.setToolTip('Sign in to ELEGOO cloud for Z, light, exposure and rename controls (internet required).')
         side.addWidget(self.cloud_button)
+        side.addWidget(button('Updates…', lambda: self.updater.preferences()))
         side.addSpacing(16)
         side.addWidget(label(f'Version {core.VERSION} · SDCP resin', 'muted'))
         outer.addWidget(sidebar)
@@ -704,9 +710,13 @@ class MainWindow(QMainWindow):
         self.pending[key] = callback
         def run():
             try:
-                self.events.result.emit(key, work(), None)
+                value, error = work(), None
             except Exception as exc:
-                self.events.result.emit(key, None, str(exc))
+                value, error = None, str(exc)
+            try:
+                self.events.result.emit(key, value, error)
+            except RuntimeError:
+                pass  # The window was closed while the operation was finishing.
         threading.Thread(target=run, daemon=True, name=key).start()
 
     def on_result(self, key, value, error):
@@ -858,6 +868,7 @@ class MainWindow(QMainWindow):
             self.settings['printer_list_mode'] = mode
             self.save_settings()
         self.scan_button.setText('Discover' if mode == 'local' else 'Refresh')
+        self.scan_button.setEnabled(True)
         self.add_ip_button.setVisible(mode == 'local')
         self.pair_button.setVisible(mode == 'cloud')
         self.network_hint.setText('Discover printers on your network, or add one by IP.' if mode == 'local' else
@@ -1971,6 +1982,9 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f'{count} operation(s) queued')
 
     def on_monitor(self, board, values):
+        token = values.get('_monitor_token')
+        if token and getattr(self.monitors.get(board), 'token', None) != token:
+            return
         self.update_pause_alert(board, values)
         self.states[board] = values
         if values.get('attributes') and board in self.printers:
@@ -2227,6 +2241,10 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        if not self.updater.request_close():
+            event.ignore()
+            return
+        self.updater.shutdown()
         self.transfers.shutdown()
         self.stop_camera()
         self.cloud.shutdown()
@@ -2340,6 +2358,10 @@ def main():
         QMessageBox.critical(None, 'Cannot open application data', str(error))
         return 1
     window.show()
+    if not args.smoke:
+        from resinlink_update import cleanup_after_startup
+        QTimer.singleShot(5000, lambda: threading.Thread(
+            target=cleanup_after_startup, daemon=True, name='resinlink-backup-cleanup').start())
     if args.cloud:
         QTimer.singleShot(300, lambda: window.set_list_mode('cloud'))
     if args.smoke:

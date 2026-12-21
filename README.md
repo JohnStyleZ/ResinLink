@@ -60,6 +60,14 @@ ResinLink tries installed Microsoft Edge or Chrome for cloud features.
 
 The Linux build with browser includes Playwright headless Chromium and FFmpeg. Desktop system libraries are still required. The build was tested on Ubuntu 24.04 x86-64. See [Linux setup](docs/linux.md) for dependencies and troubleshooting. A system Chrome can also be used.
 
+### Updating ResinLink
+
+ResinLink checks its GitHub releases at startup and shows the release notes when a newer version is available. Choose **Download and install** to download and verify the package, then confirm the restart. You can also open **Updates…** to check manually or change the automatic-check and prerelease preferences. Prereleases are included by default when running a prerelease.
+
+Automatic installation requires a complete portable build in a writable ResinLink folder. Keep the extracted folder together. The previous folder is retained as a backup beside the installation. After the updated app starts successfully, ResinLink removes older backups it created, keeping the newest one. If the folder is protected, the verified archive is saved in the user data folder for manual installation. Source checkouts and releases without a matching package and checksum open the release page instead. Installation errors are logged under the user data folder in `updates/download-*/install.log`.
+
+Updates apply to ResinLink only. They do not update printer firmware.
+
 ## Getting started
 
 1. Choose **Local** and discover a printer, or select **Add printer by IP**.

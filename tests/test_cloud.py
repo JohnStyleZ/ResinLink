@@ -56,7 +56,7 @@ class CryptoTests(unittest.TestCase):
     def test_login_payload_wraps_key_and_iv_with_rsa(self):
         private, public = rsa_pair()
         payload = cloud.build_login_payload(' user@example.com ', 'pä55word', public, KEY, IV)
-        self.assertEqual(payload['clientId'], 'Graft')
+        self.assertEqual(payload['clientId'], 'account')
         self.assertIs(payload['reEncode'], True)
         self.assertEqual(payload['email'], 'user@example.com')
         key = private.decrypt(base64.b64decode(payload['aesKey']), padding.PKCS1v15())
@@ -478,7 +478,7 @@ class MatrixSessionTests(unittest.TestCase):
         self.client.login_with_code('user@example.com', ' 123456 ')
         method, path, body, _ = self.http.calls[-1]
         self.assertEqual(path, '/api/v1/account-center-server/account-auth/login_with_check/email/code')
-        self.assertEqual(body, {'clientId': 'Graft', 'email': 'user@example.com', 'code': '123456'})
+        self.assertEqual(body, {'clientId': 'account', 'email': 'user@example.com', 'code': '123456'})
         saved = json.loads(self.path.read_text(encoding='utf-8'))
         self.assertEqual(saved['accessToken'], 'access' + '0' * 25 + '3')
         self.assertEqual(saved['email'], 'user@example.com')
@@ -1326,7 +1326,7 @@ class CloudControlsV7Tests(CloudUiBase):
         self.assertEqual(section.light_button.text(), 'Light: On')
         self.assertTrue(section.light_button.isEnabled())
         section.toggle_light()
-        self.assertTrue(self.wait(lambda: len(self.lights()) == 1))
+        self.assertTrue(self.wait(lambda: len(self.lights()) == 1 and 'light' not in c.pending))
         self.assertEqual(self.lights()[0]['Data'], {'ControlState': 0})
         c.status['light_on'] = False
         section.update_view()

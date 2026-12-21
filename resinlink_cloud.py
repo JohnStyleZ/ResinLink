@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote_plus, urlencode, urlsplit
 
 MATRIX_BASE = 'https://matrix.elegoo.com'
-CLIENT_ID = 'Graft'
+CLIENT_ID = 'account'
 USER_AGENT = 'ElegooMatrix/1.3.0'
 AGORA_APP_ID = 'd035320941e34cd5bc4ec106eff05580'
 BELONG = 'LCD'
