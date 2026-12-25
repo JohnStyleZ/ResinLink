@@ -31,6 +31,7 @@ ResinLink is free and open source. Optional donations support development and te
 
 - Sign in with a password or email code and list printers bound to your account.
 - View cloud status, files and history, and watch the cloud camera in the dashboard or a separate window.
+- See elapsed and estimated remaining time during a print. If cloud temperatures are missing, ResinLink uses readings less than 15 seconds old from the same printer’s existing local connection. Readings marked **LAN** may be unavailable away from home.
 - Use cloud controls for Z movement, homing, motor stop, light, printer rename and print actions where supported.
 - Review live exposure and bottom-layer changes during a print. Hardware verification of these controls is limited.
 - Pair a printer using the PIN displayed on its touchscreen. Pairing and force-binding require user confirmation.

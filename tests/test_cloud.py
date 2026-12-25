@@ -987,6 +987,31 @@ class MainWindowCloudTests(CloudUiBase):
         self.assertTrue(self.wait(lambda: len(window.files) == 1))
         return window, rl, ui
 
+    def test_cloud_telemetry_uses_only_fresh_matching_lan_readings(self):
+        replies = dict(IDLE)
+        replies[1] = {'Cmd': 1, 'Data': {'TaskUID': 'abc', 'PrintState': 1,
+                      'CurrentTicks': 60000, 'TotalTicks': 240000}}
+        window, rl, _ = self.cloud_window(replies)
+        window.render_cloud_status()
+        self.assertEqual(window.time_label.text(), 'Elapsed 1m 00s   ·   Remaining ~3m 00s')
+        reading = {'online': True, 'status_at': time.monotonic(),
+                   'status': {'TempOfTank': 26, 'TempOfUVLED': 37}}
+        window.states['other'] = reading
+        window.render_cloud_status()
+        self.assertIn('unavailable', window.temp_label.text())
+        window.states[window.cloud_serial()] = reading
+        window.cloud.device = dict(window.cloud.device, TempOfTank=28)
+        window.render_cloud_status()
+        self.assertEqual(window.temp_label.text(), 'Tank 28 °C   ·   UV LED 37 °C (LAN)')
+        reading['status_at'] -= 20
+        window.render_cloud_status()
+        self.assertEqual(window.temp_label.text(), 'Tank 28 °C   ·   UV LED —')
+        window.cloud.device = {'status': {'TempOfResin': '18', 'TempOfUVLED': 28, 'TempOfResinTarget': 30}}
+        window.render_cloud_status()
+        self.assertEqual(window.temp_label.text(), 'Tank 18 °C   ·   UV LED 28 °C')
+        self.assertIn('Remaining —', rl.print_times({'CurrentTicks': 60000}, True))
+        self.assertIn('Elapsed —', rl.print_times(replies[1]['Data'], False))
+
     def test_cloud_selection_drives_dashboard(self):
         window, rl, ui = self.cloud_window()
         self.assertEqual(window.selected, 'cloud:b020a33df5520100')

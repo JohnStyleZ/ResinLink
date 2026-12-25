@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.2-beta.6
+
+- Show elapsed and estimated remaining print time in Cloud mode. Keep Z position and light state in the cloud controls.
+- Show tank and UV LED temperatures when available. Missing cloud readings can come from the same printer's LAN monitor. Each local reading is labeled LAN and expires after 15 seconds.
+- Show partial readings independently and leave unknown time estimates blank.
+
 ## 0.7.2-beta.5
 
 - Check GitHub releases at startup and show release notes before offering an update.

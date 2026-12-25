@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import threading
@@ -133,6 +134,36 @@ def duration(ms):
     return f'{seconds // 3600}h {(seconds % 3600) // 60:02d}m' if seconds >= 3600 else f'{seconds // 60}m {seconds % 60:02d}s'
 
 
+def telemetry_number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        value = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def print_times(job, active):
+    elapsed = telemetry_number(job.get('CurrentTicks')) if active else None
+    total = telemetry_number(job.get('TotalTicks')) if active else None
+    if elapsed is None or elapsed < 0:
+        return 'Elapsed —   ·   Remaining —'
+    remaining = '~' + duration(total - elapsed) if total and total > elapsed else '—'
+    return f'Elapsed {duration(elapsed)}   ·   Remaining {remaining}'
+
+
+def temperatures(*sources):
+    def reading(*keys):
+        for source in sources:
+            for key in keys:
+                value = telemetry_number(source.get(key))
+                if value is not None:
+                    return f'{value:.0f} °C'
+        return '—'
+    return reading('TempOfTank', 'TempOfResin', 'TempOfBox'), reading('TempOfUVLED')
+
+
 def app_icon():
     pixmap = QPixmap(128, 128)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -174,6 +205,7 @@ class Monitor:
                 with core.SDCP(self.printer, timeout=4) as client:
                     client.ws.settimeout(1)
                     last_refresh = 0
+                    status_at = None
                     while not self.stop.is_set():
                         now = time.monotonic()
                         if now - last_refresh >= 5:
@@ -181,13 +213,16 @@ class Monitor:
                             client.send(1)
                             last_refresh = now
                         try:
-                            client.receive()
+                            message = client.receive()
+                            if isinstance(message.get('Status'), dict):
+                                status_at = time.monotonic()
                         except core.websocket.WebSocketTimeoutException:
                             continue
                         if client.latest_status:
                             if not self.stop.is_set():
                                 self.events.monitor.emit(self.printer.board, {'status': client.latest_status,
-                                    'attributes': client.latest_attributes, 'online': True, '_monitor_token': self.token})
+                                    'attributes': client.latest_attributes, 'online': True, '_monitor_token': self.token,
+                                    'status_at': status_at})
             except Exception as exc:
                 if not self.stop.is_set():
                     self.events.monitor.emit(self.printer.board, {'online': False, 'error': str(exc), '_monitor_token': self.token})
@@ -957,8 +992,18 @@ class MainWindow(QMainWindow):
         self.print_progress.setValue(int(100 * s.get('layer', 0) / s['layers']) if printing and s.get('layers') else 0)
         self.layer_label.setText(f"Layer {s.get('layer', 0):,} / {s.get('layers', 0):,}  ·  exposure {s.get('normal_exposure_s', 0):.3f} s"
                                  if printing else 'Printer is idle')
-        self.time_label.setText(f"Z {s['z']:.2f} mm" if isinstance(s.get('z'), (int, float)) else 'Z —')
-        self.temp_label.setText('Light ' + ('on' if s.get('light_on') else 'off') if s.get('light_on') is not None else 'Light —')
+        self.time_label.setText(print_times(self.cloud.job, printing))
+        nested = device.get('status')
+        tank, uv = temperatures(device, nested if isinstance(nested, dict) else {}, self.cloud.job)
+        local = self.states.get(serial, {})
+        if local.get('online') and local.get('status_at') is not None and time.monotonic() - local['status_at'] < 15:
+            lan_tank, lan_uv = temperatures(local.get('status', {}))
+            if tank == '—' and lan_tank != '—':
+                tank = lan_tank + ' (LAN)'
+            if uv == '—' and lan_uv != '—':
+                uv = lan_uv + ' (LAN)'
+        self.temp_label.setText(f'Tank {tank}   ·   UV LED {uv}' if (tank, uv) != ('—', '—')
+                                else 'Temperatures unavailable over cloud')
         film, memory = s.get('release_film'), device.get('RemainingMemory')
         parts = []
         if isinstance(memory, int):
@@ -1993,6 +2038,8 @@ class MainWindow(QMainWindow):
         if board == self.selected:
             self.render_status()
             self.update_actions()
+        elif self.is_cloud_selected() and board == self.cloud_serial():
+            self.render_cloud_status()
 
     def show_alert_window(self):
         self.showNormal()
@@ -2053,11 +2100,9 @@ class MainWindow(QMainWindow):
         current, total = info.get('CurrentLayer', 0), info.get('TotalLayer', 0)
         self.print_progress.setValue(round(current / max(total, 1) * 100) if active else 0)
         self.layer_label.setText(f'Layer {current:,} / {total:,}' if active else 'Printer is idle' if self.state_label.text() == 'Idle' else self.state_label.text())
-        elapsed, estimated = info.get('CurrentTicks', 0), info.get('TotalTicks', 0)
-        self.time_label.setText(f'Elapsed {duration(elapsed)}   ·   Remaining ~{duration(max(0, estimated-elapsed))}' if active else 'Elapsed —   ·   Remaining —')
-        tank = status.get('TempOfTank', status.get('TempOfBox'))
-        uv = status.get('TempOfUVLED')
-        self.temp_label.setText(f'Tank {tank:.0f} °C   ·   UV LED {uv:.0f} °C' if isinstance(tank, (float, int)) and isinstance(uv, (float, int)) else 'Temperature unavailable')
+        self.time_label.setText(print_times(info, active))
+        tank, uv = temperatures(status)
+        self.temp_label.setText(f'Tank {tank}   ·   UV LED {uv}')
         memory = attrs.get('RemainingMemory')
         film = status.get('ReleaseFilm')
         self.memory_label.setText(f'Free storage {human_size(memory)}   ·   Release film {film:,} cycles' if isinstance(film, int) else f'Free storage {human_size(memory)}')
