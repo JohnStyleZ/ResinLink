@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.2-beta.7
+
+- Show printer and job status, progress, layers, timing and available temperatures over the enlarged camera feed in Local and Cloud modes. Toggle the overlay in windowed or full-screen view.
+
 ## 0.7.2-beta.6
 
 - Show elapsed and estimated remaining print time in Cloud mode. Keep Z position and light state in the cloud controls.

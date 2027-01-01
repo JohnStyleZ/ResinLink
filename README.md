@@ -75,7 +75,7 @@ Updates apply to ResinLink only. They do not update printer firmware.
 2. Select a printer and choose a local slice folder.
 3. Browse Internal or USB files, or open **History…** to find a previous job.
 4. For cloud features, choose **Cloud** or **Cloud control (ELEGOO)** and sign in with the account bound to the printer.
-5. Select the printer and use **Start camera** to view its feed. Use **Enlarge** or double-click the video for the pop-out.
+5. Select the printer and use **Start camera** to view its feed. Use **Enlarge** or double-click the video for the pop-out. Toggle **Status overlay** to show or hide print progress, layers, timing and available temperatures over the video. Press **F11** for full screen.
 
 Local discovery uses UDP 3000. Local status and control use WebSocket port 3030, and the known model's RTSP camera uses port 554. If discovery fails, try adding the printer's IP and check LAN connectivity. Virtual machines with NAT may need manual IP entry.
 

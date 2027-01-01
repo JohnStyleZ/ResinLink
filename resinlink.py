@@ -322,14 +322,63 @@ class CameraPopup(QDialog):
         layout.setContentsMargins(6, 6, 6, 6)
         self.view = QLabel('Start the camera to view this printer.')
         self.view.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.view.setStyleSheet('background:#000; color:#73828a;')
-        self.view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.view.setObjectName('cameraFrame')
+        self.view.setStyleSheet('QLabel#cameraFrame {background:#000; color:#73828a;}')
+        self.view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.view.setMinimumSize(320, 180)
         layout.addWidget(self.view, 1)
+        self.overlay = QWidget(self.view)
+        self.overlay.setObjectName('printOverlay')
+        self.overlay.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.overlay.setMaximumWidth(660)
+        self.overlay.setStyleSheet("""
+            QWidget#printOverlay {background:rgba(10,15,18,198); border-radius:9px;}
+            QLabel {background:transparent; color:#fff; font-size:14px;}
+            QProgressBar {background:rgba(255,255,255,50); border-radius:2px;}
+            QProgressBar::chunk {background:#90ebbc; border-radius:2px;}
+        """)
+        hud = QVBoxLayout(self.overlay)
+        hud.setContentsMargins(14, 9, 14, 11)
+        hud.setSpacing(6)
+        self.frame_layout = QVBoxLayout(self.view)
+        self.frame_layout.setContentsMargins(12, 0, 12, 12)
+        self.frame_layout.addStretch()
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(self.overlay, 1000)
+        row.addStretch()
+        self.frame_layout.addLayout(row)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(4)
+        summary = QHBoxLayout()
+        summary.setContentsMargins(0, 0, 0, 0)
+        summary.setSpacing(14)
+        self.state = QLabel()
+        self.job = QLabel()
+        self.job.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.layers = QLabel()
+        self.details = QLabel()
+        for field in (self.state, self.job, self.layers, self.details):
+            field.setTextFormat(Qt.TextFormat.PlainText)
+        self.details.setWordWrap(True)
+        self.details.setStyleSheet('color:#e2eaef; font-size:13px;')
+        summary.addWidget(self.state)
+        summary.addWidget(self.job, 1)
+        summary.addWidget(self.layers)
+        hud.addLayout(summary)
+        hud.addWidget(self.details)
+        hud.addWidget(self.progress)
         bar = QHBoxLayout()
+        bar.setContentsMargins(10, 0, 10, 2)
         self.status = QLabel('Camera off')
+        self.status.setWordWrap(True)
         self.status.setObjectName('muted')
         bar.addWidget(self.status, 1)
+        self.overlay_toggle = QCheckBox('Status overlay')
+        self.overlay_toggle.setChecked(True)
+        self.overlay_toggle.toggled.connect(self.overlay.setVisible)
+        bar.addWidget(self.overlay_toggle)
         self.fullscreen_button = QPushButton('Full screen (F11)')
         self.fullscreen_button.clicked.connect(self.toggle_fullscreen)
         bar.addWidget(self.fullscreen_button)
@@ -339,13 +388,57 @@ class CameraPopup(QDialog):
         self.bar_widget = QWidget()
         self.bar_widget.setLayout(bar)
         layout.addWidget(self.bar_widget)
+        self.job.installEventFilter(self)
+
+    def sync_status(self):
+        window = self.owner
+        name = window.printer_title.text() if window.selected else 'No printer selected'
+        self.setWindowTitle(f'{name} · Camera · ResinLink')
+        state = window.state_label.text()
+        color = '#ffca80' if state in ('Paused', 'Pausing', 'Stopping') else '#b9e4c7'
+        self.state.setStyleSheet(f'font-size:15px; font-weight:600; color:{color};')
+        self.state.setText(state)
+        active = state in ('Printing', 'Paused', 'Pausing', 'Stopping')
+        self.short_job = window.job_label.text() if active else name
+        self.job.setToolTip(f'{name}   ·   {self.short_job}' if active else name)
+        self.fit_job()
+        self.progress.setVisible(active)
+        self.layers.setVisible(active)
+        if active:
+            value = max(0, window.print_progress.value())
+            self.progress.setValue(value)
+            layers = window.layer_label.text().split('  ·  ')[0]
+            self.layers.setText(f'{layers}   ·   {value}%')
+        fields = [window.time_label.text()] if active else []
+        if window.selected and window.job_label.text() != 'Waiting for printer':
+            fields.append(window.temp_label.text())
+        self.details.setText('     |     '.join(fields))
+        self.details.setVisible(bool(fields))
+
+    def fit_job(self):
+        metrics = self.job.fontMetrics()
+        text = self.job.toolTip()
+        width = max(0, self.job.width())
+        if metrics.horizontalAdvance(text) > width:
+            text = getattr(self, 'short_job', text)
+        self.job.setText(metrics.elidedText(text, Qt.TextElideMode.ElideMiddle, width))
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize and obj is self.job:
+            self.fit_job()
+        return super().eventFilter(obj, event)
 
     def show_frame(self, image, status=''):
         self.image = image
         self.status.setText(status or '')
         if image is not None and not image.isNull():
-            self.view.setPixmap(scaled_camera_frame(image, self.view))
+            frame = scaled_camera_frame(image, self.view)
+            self.view.setPixmap(frame)
+            bottom = max(0, self.view.height() - frame.height()) // 2
+            if self.frame_layout.contentsMargins().bottom() != bottom + 12:
+                self.frame_layout.setContentsMargins(12, 0, 12, bottom + 12)
         else:
+            self.frame_layout.setContentsMargins(12, 0, 12, 12)
             self.view.setPixmap(QPixmap())
             self.view.setText('Start the camera to view this printer.')
 
@@ -2039,7 +2132,7 @@ class MainWindow(QMainWindow):
             self.render_status()
             self.update_actions()
         elif self.is_cloud_selected() and board == self.cloud_serial():
-            self.render_cloud_status()
+            self.render_status()
 
     def show_alert_window(self):
         self.showNormal()
@@ -2072,6 +2165,11 @@ class MainWindow(QMainWindow):
         self.attention_banner.setVisible(bool(self.pause_alerts))
 
     def render_status(self):
+        self.render_dashboard_status()
+        if self.camera_popup is not None and self.camera_popup.isVisible():
+            self.camera_popup.sync_status()
+
+    def render_dashboard_status(self):
         if self.is_cloud_selected():
             self.render_cloud_status()
             return
@@ -2193,6 +2291,7 @@ class MainWindow(QMainWindow):
     def open_camera_popup(self):
         if self.camera_popup is None:
             self.camera_popup = CameraPopup(self)
+        self.camera_popup.sync_status()
         self.camera_popup.show_frame(self.camera_image, self.camera_status.text())
         self.camera_popup.showNormal()
         self.camera_popup.raise_()
@@ -2266,6 +2365,8 @@ class MainWindow(QMainWindow):
     def on_camera_state(self, token, message):
         if self.camera_worker and self.camera_worker.token == token:
             self.camera_status.setText(message)
+            if self.camera_popup is not None:
+                self.camera_popup.status.setText(message)
             if message.startswith('Camera unavailable'):
                 self.camera_worker.stop.set()
                 self.camera_worker = None

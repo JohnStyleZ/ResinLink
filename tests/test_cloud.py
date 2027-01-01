@@ -1138,6 +1138,40 @@ class CameraLayoutTests(MainWindowCloudTests):
         self.assertGreaterEqual(pm.height(), view.height() - 3)
         window.camera_worker = None
 
+    def test_popup_tracks_local_job_without_new_frames(self):
+        window, rl = self.shown()
+        window.selected = 'test'
+        window.printer_title.setText('Saturn')
+        popup = window.open_camera_popup()
+        info = dict(CurrentLayer=4, TotalLayer=16, Filename='dial.ctb',
+                    CurrentTicks=60000, TotalTicks=240000, Status=6)
+        window.states['test'] = dict(online=True, status=dict(CurrentStatus=[1],
+            TempOfTank=18, TempOfUVLED=28, PrintInfo=info))
+        window.render_status()
+        self.app.processEvents()
+        self.assertEqual(popup.state.text(), 'Paused')
+        self.assertEqual(popup.progress.value(), 25)
+        self.assertIn('dial.ctb', popup.job.text())
+        self.assertIn('Remaining ~3m 00s', popup.details.text())
+        self.assertIn('Tank 18', popup.details.text())
+        window.states.clear()
+        window.render_status()
+        self.assertTrue(popup.progress.isHidden())
+        self.assertNotIn('dial.ctb', popup.job.text())
+        self.assertFalse(popup.details.text())
+
+    def test_popup_tracks_cloud_progress(self):
+        replies = dict(IDLE)
+        replies[1] = {'Cmd': 1, 'Data': dict(TaskUID='job', PrintState=1,
+                      CurrentLayer=10, TotalLayer=20, Filename='test.ctb')}
+        window, _, _ = self.cloud_window(replies)
+        popup = window.open_camera_popup()
+        self.assertIn('50%', popup.layers.text())
+        self.assertEqual(popup.state.text(), 'Printing')
+        window.cloud.job['CurrentTicks'] = 61000
+        window.on_cloud_status()
+        self.assertIn('Elapsed 1m 01s', popup.details.text())
+
     def test_enlarge_button_and_double_click_share_frames(self):
         from PySide6.QtGui import QMouseEvent
         from PySide6.QtCore import QPointF
@@ -1151,6 +1185,16 @@ class CameraLayoutTests(MainWindowCloudTests):
         window.camera_worker = type('W', (), {'token': 't', 'stop': __import__('threading').Event()})()
         window.on_camera('t', self.frame(1280, 720))
         self.assertFalse(popup.view.pixmap().isNull())
+        self.app.processEvents()
+        self.assertIs(popup.overlay.parentWidget(), popup.view)
+        self.assertTrue(popup.view.rect().contains(popup.overlay.geometry()))
+        size = popup.view.size()
+        popup.overlay_toggle.click()
+        self.app.processEvents()
+        self.assertFalse(popup.overlay.isVisible())
+        self.assertEqual(size, popup.view.size())
+        popup.overlay_toggle.click()
+        self.assertTrue(popup.overlay.isVisible())
         popup.close()
         self.assertFalse(popup.isVisible())
         event = QMouseEvent(rl.QEvent.Type.MouseButtonDblClick, QPointF(5, 5), QPointF(5, 5), Qt.MouseButton.LeftButton,
