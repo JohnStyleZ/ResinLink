@@ -2,7 +2,7 @@
 from pathlib import Path
 import threading
 
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QLabel, QMessageBox, QProgressDialog,
@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (
 )
 
 import resinlink_update as updates
+
+CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 
 
 class UpdateController(QObject):
@@ -35,8 +37,26 @@ class UpdateController(QObject):
         self.checked.connect(self.on_checked)
         self.progress.connect(self.on_progress)
         self.prepared.connect(self.on_prepared)
-        if not offline and self.settings.get('auto_check_updates', True):
-            QTimer.singleShot(5000, lambda: self.check(False))
+        self.dismissed_tag = None
+        self.check_timer = QTimer(self)
+        self.check_timer.setSingleShot(True)
+        self.check_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.check_timer.timeout.connect(self.scheduled_check)
+        self.update_schedule()
+
+    def automatic_enabled(self):
+        return not self.closing and not self.offline and self.settings.get('auto_check_updates', True)
+
+    def update_schedule(self):
+        if not self.automatic_enabled():
+            self.check_timer.stop()
+        elif not self.check_timer.isActive():
+            self.check_timer.start(5000)
+
+    def scheduled_check(self):
+        if self.automatic_enabled():
+            self.check_timer.start(CHECK_INTERVAL_MS)
+            self.check(False)
 
     def include_prereleases(self):
         return bool(self.settings.get('include_prerelease_updates', updates.is_prerelease(self.version)))
@@ -46,7 +66,7 @@ class UpdateController(QObject):
         dialog.setWindowTitle('ResinLink updates')
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel('Installed version  ' + self.version))
-        automatic = QCheckBox('Check GitHub for updates at startup')
+        automatic = QCheckBox('Check GitHub at startup and every 6 hours')
         automatic.setChecked(bool(self.settings.get('auto_check_updates', True)))
         prerelease = QCheckBox('Include prereleases')
         prerelease.setChecked(self.include_prereleases())
@@ -60,6 +80,7 @@ class UpdateController(QObject):
         def save():
             self.settings['auto_check_updates'] = automatic.isChecked()
             self.settings['include_prerelease_updates'] = prerelease.isChecked()
+            self.update_schedule()
             self.save_settings()
 
         def check_now():
@@ -74,10 +95,11 @@ class UpdateController(QObject):
         dialog.exec()
 
     def check(self, manual=False):
-        if self.closing or self.offline and not manual:
+        if self.closing or (not manual and not self.automatic_enabled()):
             return
-        if self.staged and manual:
-            self.offer_restart()
+        if self.staged:
+            if manual:
+                self.offer_restart()
             return
         if self.checking or self.downloading:
             if manual:
@@ -102,7 +124,7 @@ class UpdateController(QObject):
 
     def on_checked(self, release, error, manual):
         self.checking = False
-        if self.closing:
+        if self.closing or (not manual and not self.automatic_enabled()):
             return
         if error:
             if manual:
@@ -111,6 +133,8 @@ class UpdateController(QObject):
         if release is None:
             if manual:
                 QMessageBox.information(self.window, 'Update check', 'No newer release was found on the selected channel.')
+            return
+        if not manual and self.dismissed_tag == release.tag:
             return
         dialog = QDialog(self.window)
         dialog.setWindowTitle('ResinLink update available')
@@ -129,7 +153,13 @@ class UpdateController(QObject):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        self.checking = True
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        finally:
+            self.checking = False
+        if not accepted:
+            self.dismissed_tag = release.tag
             return
         if not can_install:
             QDesktopServices.openUrl(QUrl(release.page))
@@ -238,6 +268,7 @@ class UpdateController(QObject):
 
     def shutdown(self):
         self.closing = True
+        self.check_timer.stop()
         if self.cancel:
             self.cancel.set()
         if self.staged:

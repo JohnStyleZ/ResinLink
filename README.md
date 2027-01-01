@@ -63,7 +63,7 @@ The Linux build with browser includes Playwright headless Chromium and FFmpeg. D
 
 ### Updating ResinLink
 
-ResinLink checks its GitHub releases at startup and shows the release notes when a newer version is available. Choose **Download and install** to download and verify the package, then confirm the restart. You can also open **Updates…** to check manually or change the automatic-check and prerelease preferences. Prereleases are included by default when running a prerelease.
+ResinLink checks GitHub for updates at startup and every six hours while running. Choose **Later** to dismiss a release until you restart ResinLink or check manually. A newer release can still trigger a prompt. Choose **Download and install** to download and verify the package, then confirm the restart. Open **Updates…** to check manually or change the automatic-check and prerelease preferences. Prereleases are included by default when running a prerelease.
 
 Automatic installation requires a complete portable build in a writable ResinLink folder. Keep the extracted folder together. The previous folder is retained as a backup beside the installation. After the updated app starts successfully, ResinLink removes older backups it created, keeping the newest one. If the folder is protected, the verified archive is saved in the user data folder for manual installation. Source checkouts and releases without a matching package and checksum open the release page instead. Installation errors are logged under the user data folder in `updates/download-*/install.log`.
 

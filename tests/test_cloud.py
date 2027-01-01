@@ -960,8 +960,9 @@ class MainWindowCloudTests(CloudUiBase):
         signin.assert_not_called()
 
     def test_cloud_mode_needs_sign_in_and_reverts(self):
-        window, rl, ui = self.window(matrix=FakeMatrix(signed_in=False), offline=False)
-        with patch.object(rl.MainWindow, 'scan'), patch.object(ui.SignInDialog, 'exec', return_value=0) as signin:
+        # Construct offline so startup timers cannot launch real discovery or update requests.
+        window, rl, ui = self.window(matrix=FakeMatrix(signed_in=False))
+        with patch.object(window, 'offline', False), patch.object(ui.SignInDialog, 'exec', return_value=0) as signin:
             window.cloud_mode_button.click()
         signin.assert_called_once()
         self.assertEqual(window.list_mode, 'local')

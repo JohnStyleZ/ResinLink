@@ -2,6 +2,8 @@
 
 ## 0.7.2-beta.7
 
+- Refresh the beta.7 packages to check for updates at startup and every six hours. Choosing Later silences that release for the session. Manual checks remain available.
+
 - Show printer and job status, progress, layers, timing and available temperatures over the enlarged camera feed in Local and Cloud modes. Toggle the overlay in windowed or full-screen view.
 
 ## 0.7.2-beta.6
